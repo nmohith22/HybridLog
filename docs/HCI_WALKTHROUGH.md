@@ -98,3 +98,16 @@ Device: Android emulator `test_avd` (`emulator-5554`), `x86_64`, `320×640` @ `1
 
 - Verified live on `x86_64` Android emulator (`320×640`, `160 dpi`) using the non-ARM `needle_bridge_stub.cpp` build.
 - **Requires physical ARM device / CI check:** On-device `libneedle.a` (`arm64-v8a` / `armeabi-v7a`) inference speed, real haptic motors, predictive Back animation smoothness, and `pytest -q evals` with Ragas (Python `pytest` was not installed in this local environment; `dart run tool/steel_policy_eval.dart` passed all 8/8 decisions locally).
+
+## Focused Update — HybridLog 1.0.25 (Formatted Steel Responses)
+
+**Screens checked on `emulator-5554` (`320×640`, Light, Dark, `font_scale 1.3`):**
+- Weekly recap (`"Summarize my training this week."`) — verified structured metric tiles (`Workouts`, `Sets`, `Reps`, `Runs`, `Miles`).
+- Last workout (`"What did I do last time"`) — verified one card per exercise with date badge (`2026-12-29`), dividers, `Set 1: ...` rows, indented `↳ Rest 15s, then ...` follow-ups, and wrapped `Sources` chip footer.
+- Push workout plan (`"Plan a push workout"`) — verified `Suggested exercises` card with dividers and aligned muscle labels.
+- Draft card & multi-line read split — verified numbered `Set N:` rows, `Draft` badge, and clean card separation.
+
+**Findings fixed before release:**
+- **P2:** Weekly recap repeated `"This week"` as both the bubble headline and card header; suppressed redundant card title when it matches the bubble headline without a badge.
+- **P2:** Metric tiles used uneven `Wrap` widths; switched to equal-width 2-column tiles via `LayoutBuilder`.
+- **Pass:** Zero `AndroidRuntime` or `flutter:E` errors; `39/39` Flutter tests passed, `0` analyzer issues, `8/8` Steel policy eval decisions matched.

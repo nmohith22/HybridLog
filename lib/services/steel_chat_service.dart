@@ -28,8 +28,26 @@ class SteelLocalDocument {
   });
 }
 
+class SteelReplySection {
+  final String title;
+  final String? badge;
+  final List<({String label, String value})> items;
+  final List<String> rows;
+  final bool compactGrid;
+
+  const SteelReplySection({
+    required this.title,
+    this.badge,
+    this.items = const [],
+    this.rows = const [],
+    this.compactGrid = false,
+  });
+}
+
 class SteelChatReply {
   final String text;
+  final String? headline;
+  final List<SteelReplySection> sections;
   final List<String> sources;
   final WorkoutLogDraft? draft;
   final NeedleDataAction? action;
@@ -37,6 +55,8 @@ class SteelChatReply {
 
   const SteelChatReply({
     required this.text,
+    this.headline,
+    this.sections = const [],
     this.sources = const [],
     this.draft,
     this.action,
@@ -561,8 +581,20 @@ class SteelChatService {
         );
       }
       return SteelChatReply(
+        headline: 'Recovery check',
         text:
             'Your most fatigued areas right now are $topTired. Consider training a different muscle group today.',
+        sections: [
+          SteelReplySection(
+            title: 'Most fatigued right now',
+            badge: 'Rest recommended',
+            rows: tired
+                .take(4)
+                .map((e) =>
+                    '${_titleCaseMuscle(e.key)} · ${(e.value.clamp(0.0, 1.0) * 100).round()}% load')
+                .toList(),
+          ),
+        ],
       );
     }
     final names = workouts
@@ -712,8 +744,19 @@ class SteelChatService {
       final target = ProgressionService.suggestNextTarget(name, strength);
       if (target != null) {
         return SteelChatReply(
+          headline: 'Next session target',
           text:
               'For your next $name session, try ${formatWeightReps(target.weight, target.reps)}. ${target.rationale}',
+          sections: [
+            SteelReplySection(
+              title: name,
+              badge: 'Target',
+              rows: [
+                formatWeightReps(target.weight, target.reps),
+                target.rationale,
+              ],
+            ),
+          ],
           sources: target.supportingSessions
               .map((session) =>
                   '${_date(session.date)} · ${formatWeightReps(session.topWeight, session.topWeightReps)}')
@@ -737,8 +780,19 @@ class SteelChatService {
         final label =
             '${_date(best.workout.date)} · ${best.exercise.exerciseName}';
         return SteelChatReply(
+          headline: 'Heaviest set logged',
           text:
               'Your heaviest logged ${best.exercise.exerciseName} set was ${formatWeightReps(set.weight, set.reps)} on ${_date(best.workout.date)}.',
+          sections: [
+            SteelReplySection(
+              title: best.exercise.exerciseName ?? 'Exercise',
+              badge: 'PR',
+              items: [
+                (label: 'Best set', value: formatWeightReps(set.weight, set.reps)),
+                (label: 'Date', value: _date(best.workout.date)),
+              ],
+            ),
+          ],
           sources: [label],
         );
       }
@@ -750,6 +804,7 @@ class SteelChatService {
               ? (lastWeek ? ' last week' : ' this week')
               : ' in your history';
       final summaries = <String>[];
+      final metrics = <({String label, String value})>[];
       if (!runOnly) {
         final singleSession = followUp ||
             RegExp(r'\b(last time|last workout|latest|most recent)\b')
@@ -765,13 +820,35 @@ class SteelChatService {
         summaries.add(singleSession && sessions.isNotEmpty
             ? 'On ${_date(sessions.first.date)}, you logged $volume$focus.'
             : 'You logged ${sessions.length} ${sessions.length == 1 ? 'workout' : 'workouts'}$focus$scope, with $volume.');
+        if (!singleSession) {
+          metrics.add((label: 'Workouts', value: '${sessions.length}'));
+        }
+        metrics.add((label: 'Sets', value: '$count'));
+        metrics.add((label: 'Reps', value: '$reps'));
       }
       if (includeRuns) {
         final miles = running.fold<int>(0, (sum, run) => sum + run.miles);
         summaries.add(
             'You logged ${running.length} ${running.length == 1 ? 'run' : 'runs'} totaling $miles ${miles == 1 ? 'mile' : 'miles'}$scope.');
+        metrics.add((label: 'Runs', value: '${running.length}'));
+        metrics.add((label: 'Miles', value: '$miles mi'));
       }
-      return SteelChatReply(text: summaries.join(' '));
+      final heading = requestedDay != null
+          ? _date(requestedDay)
+          : week != null || view == 'weekly'
+              ? (lastWeek ? 'Last week' : 'This week')
+              : 'Training summary';
+      return SteelChatReply(
+        headline: heading,
+        text: summaries.join(' '),
+        sections: [
+          SteelReplySection(
+            title: heading,
+            items: metrics,
+            compactGrid: true,
+          ),
+        ],
+      );
     }
 
     final earlier =
@@ -786,13 +863,35 @@ class SteelChatService {
           details: exercises(workout)
               .map((ex) =>
                   '${ex.exerciseName}: ${ex.sets.expand((set) => [formatWeightReps(set.weight, set.reps), ...set.sequence.map(formatSetStep)]).join(', ')}')
-              .join('\n')
+              .join('\n'),
+          sections: [
+            for (final ex in exercises(workout))
+              SteelReplySection(
+                title: ex.exerciseName ?? 'Exercise',
+                badge: _date(workout.date),
+                rows: [
+                  for (final (idx, set) in ex.sets.indexed) ...[
+                    'Set ${idx + 1}: ${formatWeightReps(set.weight, set.reps)}',
+                    for (final step in set.sequence) '↳ ${formatSetStep(step)}',
+                  ],
+                ],
+              ),
+          ],
         ),
       for (final run in running)
         (
           date: run.date,
           label: '${_date(run.date)} · ${run.miles} mi',
-          details: 'You ran ${run.miles} ${run.miles == 1 ? 'mile' : 'miles'}.'
+          details: 'You ran ${run.miles} ${run.miles == 1 ? 'mile' : 'miles'}.',
+          sections: [
+            SteelReplySection(
+              title: 'Run',
+              badge: _date(run.date),
+              items: [
+                (label: 'Distance', value: '${run.miles} ${run.miles == 1 ? 'mile' : 'miles'}'),
+              ],
+            ),
+          ],
         ),
     ]..sort((a, b) => b.date.compareTo(a.date));
     final limit = view == 'compare'
@@ -812,11 +911,19 @@ class SteelChatService {
             ? 'Here’s what you logged on ${_date(shown.single.date)}:'
             : 'Here are the matching entries$focus:';
     return SteelChatReply(
+      headline: intro,
       text:
           '$intro\n${shown.map((row) => shown.length == 1 ? row.details : '${_date(row.date)}\n${row.details}').join('\n\n')}',
+      sections: [for (final row in shown) ...row.sections],
       sources: shown.map((row) => row.label).toList(),
     );
   }
+
+  static String _titleCaseMuscle(String raw) => raw
+      .split('_')
+      .where((part) => part.isNotEmpty)
+      .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
+      .join(' ');
 
   static Set<String> _matchedExercises(String question, Set<String> names) {
     final query = _terms(question);

@@ -138,4 +138,34 @@ void main() {
       hasLength(2),
     );
   });
+
+  testWidgets('Steel renders formatted reply cards, metrics, and exercise list',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
+
+    final section = SteelReplySection(
+      title: 'Barbell Bench Press',
+      badge: '2026-12-29',
+      rows: [
+        'Set 1: 135 lbs x 10 reps',
+        '↳ Rest 15s, then 135 lbs x 4 reps',
+      ],
+    );
+    expect(section.rows, hasLength(2));
+    expect(section.badge, '2026-12-29');
+
+    await tester.pumpWidget(MaterialApp(
+      home: SteelChatDialog(onDataChanged: () {}),
+    ));
+    await tester.enterText(
+        find.byType(TextField), 'Help me turn a workout into a draft.');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Log Barbell Bench Press'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

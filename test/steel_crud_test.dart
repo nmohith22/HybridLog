@@ -279,6 +279,9 @@ void main() {
         allOf(contains('Barbell Bench Press'), contains('135 lbs x 8 reps'),
             isNot(contains('Cable Row')), isNot(contains('125 lbs'))));
     expect(reply.sources, hasLength(1));
+    expect(reply.sections, hasLength(1));
+    expect(reply.sections.single.title, 'Barbell Bench Press');
+    expect(reply.sections.single.rows, contains('Set 1: 135 lbs x 8 reps'));
     expect(reply.action, isNull);
 
     abstainOnHistory = true;
