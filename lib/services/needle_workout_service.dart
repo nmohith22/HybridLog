@@ -542,11 +542,11 @@ class NeedleWorkoutService {
     final props = <String, Map<String, Object>>{};
     final required = <String>[];
     void field(String key, String description,
-        {String kind = 'string', bool needed = true}) {
+        {String kind = 'string', String itemType = 'integer', bool needed = true}) {
       props[key] = {
         'type': kind,
         'description': description,
-        if (kind == 'array') 'items': {'type': 'integer'},
+        if (kind == 'array') 'items': {'type': itemType},
       };
       if (needed) required.add(key);
     }
@@ -575,7 +575,8 @@ class NeedleWorkoutService {
       if (type == 'exercise' && !renaming) {
         field('target_muscle', 'Primary muscle explicitly named by the user',
             needed: operation == 'create');
-        field('secondary_muscles', 'Secondary muscles explicitly named by the user', kind: 'array');
+        field('secondary_muscles', 'Secondary muscles explicitly named by the user',
+            kind: 'array', itemType: 'string', needed: false);
       }
       if (type == 'run') {
         field('miles', 'Logged mileage in whole miles',
@@ -653,13 +654,17 @@ class NeedleWorkoutService {
         return null;
       for (final entry in fields.entries) {
         final value = entry.value;
-        final valid = switch (properties[entry.key]['type']) {
+        final spec = properties[entry.key] as Map;
+        final valid = switch (spec['type']) {
           'string' =>
             value is String && value.trim().isNotEmpty && value.length <= 300,
           'integer' => value is int,
           'number' => value is num && value.isFinite,
-          'array' =>
-            value is List && value.length <= 20 && value.every((v) => v is int),
+          'array' => value is List &&
+              value.length <= 20 &&
+              ((spec['items'] is Map && spec['items']['type'] == 'string')
+                  ? value.every((v) => v is String && v.trim().isNotEmpty && v.length <= 100)
+                  : value.every((v) => v is int)),
           _ => false,
         };
         if (!valid) return null;
@@ -1221,69 +1226,66 @@ class NeedleWorkoutService {
 
     eligible.sort(
         (a, b) => _rank(b, used, fatigue).compareTo(_rank(a, used, fatigue)));
-    final candidates = eligible.take(50).toList();
+    final candidates = eligible.take(24).toList();
     final historySummary = recent
-        .take(8)
+        .take(4)
         .map((workout) => {
-              'date':
-                  '${workout.date.year}-${workout.date.month.toString().padLeft(2, '0')}-${workout.date.day.toString().padLeft(2, '0')}',
+              'date': _dateLabel(workout.date),
               'exercises': workout.trainingExercises
                   .map((e) => e.exerciseName)
                   .whereType<String>()
-                  .take(12)
+                  .take(8)
                   .toList(),
             })
         .toList();
     final candidateSummary = candidates
         .map((e) => {
               'name': e.name,
-              'muscles':
-                  (e.targetMuscles.isEmpty ? [e.targetMuscle] : e.targetMuscles)
-                      .take(3)
-                      .toList(),
+              'muscle': e.targetMuscle,
               'used_before': (used[e.name] ?? 0) > 0,
-              'relative_muscle_loading': MuscleFatigueService.exerciseWeights(e),
             })
         .toList();
     final request = jsonEncode({
       'previous_plan': currentPlan.map((exercise) => exercise.name).toList(),
       'request':
-          'Plan a ${splits.join(' and ')} workout with 4 to 8 distinct exercises. Use recent history to avoid repeating too much and avoid heavily fatigued muscles when practical. ${includeNewExercises ? 'Include up to two suitable exercises marked used_before=false.' : 'Use only exercises marked used_before=true.'} ${unavailable.isEmpty ? '' : 'The user says they cannot use this equipment/exercise: ${unavailable.join(', ')}. Replace those with suitable alternatives.'} Return 6 exercises when possible.',
+          'Plan a ${splits.join(' and ')} workout with 4 to 8 distinct exercises. Avoid repeating recent exercises and heavily fatigued muscles. ${includeNewExercises ? 'You may include up to 2 exercises marked used_before=false.' : 'Use only used_before=true.'} ${unavailable.isEmpty ? '' : 'Avoid: ${unavailable.join(', ')}.'}',
       'recent_workouts': historySummary,
-      'muscle_fatigue': fatigue.entries
-          .where((entry) => entry.value >= 0.2)
-          .map((entry) => {'muscle': entry.key, 'level': entry.value})
+      'fatigued': fatigue.entries
+          .where((entry) => entry.value >= 0.4)
+          .map((entry) => entry.key)
+          .take(6)
           .toList(),
-      'unavailable': [
-        ...unavailable.toList(),
-        ...unavailableEquipment.toList()
-      ],
       'candidates': candidateSummary,
     });
-    final raw =
-        await _channel.invokeMethod<String>('complete', {'input': request});
-    final chosenNames = _parseNames(raw ?? '');
-    final byName = {
-      for (final candidate in candidates) candidate.name: candidate
-    };
     final selected = <Exercise>[];
-    for (final name in chosenNames) {
-      final exercise = byName[name];
-      if (exercise != null &&
-          !unavailable.contains(name) &&
-          !selected.any((e) => e.name == name)) {
-        selected.add(exercise);
+    if (_initialized) {
+      try {
+        final raw =
+            await _channel.invokeMethod<String>('complete', {'input': request});
+        final chosenNames = _parseNames(raw ?? '');
+        final byName = {
+          for (final candidate in candidates) candidate.name: candidate
+        };
+        for (final name in chosenNames) {
+          final exercise = byName[name];
+          if (exercise != null &&
+              !unavailable.contains(name) &&
+              !selected.any((e) => e.name == name)) {
+            selected.add(exercise);
+          }
+        }
+      } on PlatformException {
+      } on MissingPluginException {
       }
     }
 
-    // The model can abstain when its small tool-calling model is uncertain.
-    // Ponytail ceiling: ranked heuristics serve only as a local completion fallback; finer personalization can replace them later.
     if (selected.length < 4) {
       for (final exercise in candidates) {
-        if (selected.length == 8) break;
+        if (selected.length == 6) break;
         if (!unavailable.contains(exercise.name) &&
-            !selected.any((e) => e.name == exercise.name))
+            !selected.any((e) => e.name == exercise.name)) {
           selected.add(exercise);
+        }
       }
     }
     return selected;

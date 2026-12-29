@@ -74,19 +74,23 @@ Java_com_example_workout_1app_MainActivity_nativeInitialize(JNIEnv* env, jobject
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_example_workout_1app_MainActivity_nativeComplete(JNIEnv* env, jobject, jstring input, jstring scopedTools) {
-    if (!ready) return toJava(env, "Needle3 has not been initialized.");
+    if (!ready) return toJava(env, "{\"success\":false,\"error\":\"Needle3 has not been initialized.\"}");
     const std::string requestedTools = scopedTools ? fromJava(env, scopedTools) : "";
     if (requestedTools != activeTools) {
         const bool scoped = !requestedTools.empty();
         const int initialized = needle_init(scoped ? extractionSystem : chatSystem,
                                             scoped ? requestedTools.c_str() : tools, nullptr);
-        if (initialized < 0) return toJava(env, needle_last_error());
+        if (initialized < 0) {
+            return toJava(env, "{\"success\":false,\"error\":\"Needle3 failed to initialize.\"}");
+        }
         activeTools = requestedTools;
     }
     if (scopedTools) needle_reset();
     std::vector<char> output(16384, '\0');
     int result = needle_complete(fromJava(env, input).c_str(), nullptr, 0, scopedTools ? 384 : 256, output.data(), output.size());
-    if (result < 0) return toJava(env, needle_last_error());
+    if (result < 0) {
+        return toJava(env, "{\"success\":false,\"error\":\"Needle3 failed to complete request.\"}");
+    }
     output.back() = '\0';
     return toJava(env, output.data());
 }

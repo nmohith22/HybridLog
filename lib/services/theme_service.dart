@@ -33,35 +33,32 @@ class ThemeService extends ChangeNotifier {
 
   // Available themes list
   final List<AppTheme> themes = [
-    // System Theme
     const AppTheme(
       id: 'system',
       name: 'System Default',
-      background: Color(0xFF120E15), // dark fallback
+      background: Color(0xFF120E15),
       card: Color(0xFF1A1523),
-      accent: Color(0xFFD93846),
+      accent: Color(0xFFC82D3B),
       text: Colors.white,
       subText: Colors.grey,
       isDark: true,
     ),
-    // Quiet Luxury Light
     const AppTheme(
       id: 'light',
       name: 'Quiet Luxury Light',
       background: Color(0xFFF2F2F7),
       card: Colors.white,
-      accent: Color(0xFFC05545),
+      accent: Color(0xFFB04334),
       text: Color(0xFF2C2C2E),
-      subText: Color(0xFF5E7D5E),
+      subText: Color(0xFF4A6B4A),
       isDark: false,
     ),
-    // Quiet Luxury Dark
     const AppTheme(
       id: 'dark',
       name: 'Quiet Luxury Dark',
       background: Color(0xFF120E15),
       card: Color(0xFF1A1523),
-      accent: Color(0xFFD93846),
+      accent: Color(0xFFC82D3B),
       text: Colors.white,
       subText: Colors.grey,
       isDark: true,

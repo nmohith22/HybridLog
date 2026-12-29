@@ -89,14 +89,20 @@ class _NeedleWorkoutDialogState extends State<NeedleWorkoutDialog> {
       _total = -1;
     });
     try {
-      await NeedleWorkoutService.ensureReady(onProgress: (received, total) {
-        if (mounted)
-          setState(() {
-            _received = received;
-            _total = total;
-          });
-      });
-      if (!revise) await NeedleWorkoutService.resetConversation();
+      try {
+        await NeedleWorkoutService.ensureReady(onProgress: (received, total) {
+          if (mounted) {
+            setState(() {
+              _received = received;
+              _total = total;
+            });
+          }
+        });
+        if (!revise) await NeedleWorkoutService.resetConversation();
+      } on UnsupportedError {
+      } on FormatException {
+      } on StateError {
+      }
       final db = await DatabaseService().database;
       final exercises = await db.exercises.where().findAll();
       final history = await db.dailyWorkouts.where().sortByDateDesc().findAll();
@@ -116,17 +122,18 @@ class _NeedleWorkoutDialogState extends State<NeedleWorkoutDialog> {
         _working = false;
         _unavailable.clear();
       });
-      if (plan.isEmpty)
+      if (plan.isEmpty) {
         setState(() => _error =
             'Steel couldn’t find enough matching exercises. Try another workout focus or include new exercises.');
+      }
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _working = false;
-          _error = error.toString().contains('UnsupportedError')
-              ? 'Steel needs a supported ARM Android device. Your workout data is still available in HybridLog.'
-              : 'I couldn’t put together that plan. Try another workout focus or check your exercise library.';
+          _error =
+              'I couldn’t put together that plan. Try another workout focus or check your exercise library.';
         });
+      }
     }
   }
 

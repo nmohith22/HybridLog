@@ -21,6 +21,7 @@ import '../services/tutorial_service.dart';
 import '../utils/weight_reps_format.dart';
 import '../services/muscle_fatigue_service.dart';
 import '../widgets/set_sequence_editor.dart';
+import 'folder_workout_editor_screen.dart';
 
 // --- HELPER: MARQUEE TEXT ---
 class MarqueeText extends StatefulWidget {
@@ -141,7 +142,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   List<String> _selectedMuscles = [];
   String? _selectedManufacturer;
   String _selectedSort = 'a-z';
-  double _sheetSize = 0.05;
+  double _sheetSize = 0.085;
   int _selectedHistoryYear = DateTime.now().year;
 
   // Cached Futures to prevent infinite loading loops
@@ -346,21 +347,21 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     if (editWorkout == null && progression == null && draftSets == null) {
       try {
         final db = await DatabaseService().database;
-        final lastWorkout = await db.dailyWorkouts
+        final recentWorkouts = await db.dailyWorkouts
             .filter()
             .exercisesElement((q) => q.exerciseNameEqualTo(exercise.name).or()
                 .setsElement((set) => set.subSetsElement(
                     (step) => step.exerciseNameEqualTo(exercise.name))))
             .sortByDateDesc()
-            .findFirst();
-        if (lastWorkout != null) {
-          final loggedExs = lastWorkout.trainingExercises.where((e) => e.exerciseName == exercise.name);
-          final sets = loggedExs.expand((e) => e.sets).where((set) => set.reps > 0).toList();
-          if (sets.isNotEmpty) {
-            defaultWeight = sets.map((s) => s.weight).reduce((curr, next) => curr < next ? curr : next);
-            defaultReps = sets.last.reps;
-          }
-        }
+            .findAll();
+        final latest = latestSetDefaults(
+          recentWorkouts,
+          exercise.name,
+          fallbackWeight: defaultWeight,
+          fallbackReps: defaultReps,
+        );
+        defaultWeight = latest.weight;
+        defaultReps = latest.reps;
       } catch (e) {
         debugPrint("Error fetching last workout weight: $e");
       }
@@ -372,13 +373,18 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
       currentSets = existingEx.sets.map((set) => set.editableCopy()).toList();
     } else if (draftSets != null) {
       currentSets = draftSets.map((set) => set.editableCopy()).toList();
-    } else { currentSets = [SetLog()..reps = defaultReps..weight = defaultWeight]; }
+    } else {
+      currentSets = [
+        SetLog()
+          ..reps = defaultReps
+          ..weight = defaultWeight,
+      ];
+    }
 
     if (!mounted) return;
     var logDate = targetDate;
     final mainMuscles = exercise.targetMuscles.isNotEmpty ? exercise.targetMuscles : [exercise.targetMuscle];
-    final weightHint = defaultWeight % 1 == 0 ? defaultWeight.toInt().toString() : defaultWeight.toString();
-    final repsHint = defaultReps.toString();
+    var showPrefilled = editWorkout != null || progression != null || draftSets != null;
 
     showModalBottomSheet(
       context: context, backgroundColor: bgColor, isScrollControlled: true,
@@ -410,12 +416,33 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                         if (target != null && mounted) _openLoggingSheet(exercise, progression: target);
                       });
                     }, icon: const Icon(Icons.history, color: Colors.blueAccent)),
-                    IconButton(icon: const Icon(Icons.add_circle, color: Colors.deepOrange, size: 32), onPressed: () => setModalState(() => currentSets.add(SetLog()..reps = defaultReps..weight = defaultWeight))),
+                    IconButton(
+                      tooltip: 'Add set',
+                      icon: const Icon(Icons.add_circle, color: Colors.deepOrange, size: 32),
+                      onPressed: () => setModalState(() {
+                        final next = nextSetFromLatest(
+                          currentSets,
+                          fallbackWeight: defaultWeight,
+                          fallbackReps: defaultReps,
+                        );
+                        currentSets.add(next);
+                      }),
+                    ),
                   ])
                 ]),
                 const SizedBox(height: 16),
-                ...List.generate(currentSets.length, (index) => Dismissible(
-                  key: ObjectKey(currentSets[index]),
+                ...List.generate(currentSets.length, (index) {
+                  final setItem = currentSets[index];
+                  final setWeightHint = formatWeightValue(setItem.weight);
+                  final setRepsHint = setItem.reps.toString();
+                  final initialWeight = showPrefilled
+                      ? (setItem.weight == 0 ? '' : setWeightHint)
+                      : '';
+                  final initialReps = showPrefilled
+                      ? (setItem.reps == 0 ? '' : setRepsHint)
+                      : '';
+                  return Dismissible(
+                  key: ObjectKey(setItem),
                   direction: DismissDirection.startToEnd,
                   onDismissed: (_) => setModalState(() => currentSets.removeAt(index)),
                   background: Container(alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 20), color: Colors.red.withOpacity(0.2), child: const Icon(Icons.delete, color: Colors.red)),
@@ -425,18 +452,18 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                       children: [
                         Row(children: [
                           Expanded(flex: 1, child: Text('${index + 1}', style: TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.bold))),
-                          Expanded(flex: 2, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8.0), child: TextFormField(initialValue: currentSets[index].weight == defaultWeight && editWorkout == null && progression == null && draftSets == null ? '' : (currentSets[index].weight % 1 == 0 ? currentSets[index].weight.toInt().toString() : currentSets[index].weight.toString()), keyboardType: const TextInputType.numberWithOptions(decimal: true), inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'(^\d*\.?\d*)'))], style: TextStyle(color: textColor, fontWeight: FontWeight.bold), decoration: InputDecoration(filled: true, fillColor: isDark ? bgDarkPurple : Colors.grey[100], hintText: weightHint, hintStyle: const TextStyle(color: Colors.grey), suffixText: 'lbs', suffixStyle: const TextStyle(color: Colors.grey, fontSize: 14), border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none)), onChanged: (v) => currentSets[index].weight = double.tryParse(v) ?? 0.0))),
-                          Expanded(flex: 2, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8.0), child: TextFormField(initialValue: currentSets[index].reps == defaultReps && editWorkout == null && progression == null && draftSets == null ? '' : currentSets[index].reps.toString(), keyboardType: TextInputType.number, inputFormatters: [FilteringTextInputFormatter.digitsOnly], style: TextStyle(color: textColor, fontWeight: FontWeight.bold), decoration: InputDecoration(filled: true, fillColor: isDark ? bgDarkPurple : Colors.grey[100], hintText: repsHint, hintStyle: const TextStyle(color: Colors.grey), border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none)), onChanged: (v) => currentSets[index].reps = int.tryParse(v) ?? 0))),
+                          Expanded(flex: 2, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8.0), child: TextFormField(initialValue: initialWeight, keyboardType: const TextInputType.numberWithOptions(decimal: true), inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'(^\d*\.?\d*)'))], style: TextStyle(color: textColor, fontWeight: FontWeight.bold), decoration: InputDecoration(filled: true, fillColor: isDark ? bgDarkPurple : Colors.grey[100], hintText: setWeightHint, hintStyle: const TextStyle(color: Colors.grey), suffixText: 'lbs', suffixStyle: const TextStyle(color: Colors.grey, fontSize: 14), border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none)), onChanged: (v) { setItem.weight = double.tryParse(v) ?? 0.0; }))),
+                          Expanded(flex: 2, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8.0), child: TextFormField(initialValue: initialReps, keyboardType: TextInputType.number, inputFormatters: [FilteringTextInputFormatter.digitsOnly], style: TextStyle(color: textColor, fontWeight: FontWeight.bold), decoration: InputDecoration(filled: true, fillColor: isDark ? bgDarkPurple : Colors.grey[100], hintText: setRepsHint, hintStyle: const TextStyle(color: Colors.grey), border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none)), onChanged: (v) { setItem.reps = int.tryParse(v) ?? 0; }))),
                         ]),
                         SetSequenceEditor(
-                          set: currentSets[index],
+                          set: setItem,
                           onChanged: () => setModalState(() {}),
                           chooseExercise: () => _pickSupersetExercise(context, exercise.name),
                         ),
                       ],
                     ),
                   ),
-                )),
+                );}),
                 const SizedBox(height: 24),
                 Row(children: [
                   if (editWorkout != null) Expanded(child: Padding(padding: const EdgeInsets.only(right: 8.0), child: OutlinedButton(style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.grey), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: () async {
@@ -833,7 +860,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     TextEditingController folderController = TextEditingController();
     showDialog(context: context, builder: (context) => AlertDialog(backgroundColor: cardPurple, title: Text('Create New Folder', style: TextStyle(color: Theme.of(context).colorScheme.onSurface)), content: TextField(controller: folderController, autofocus: true, style: TextStyle(color: Theme.of(context).colorScheme.onSurface), decoration: InputDecoration(hintText: 'e.g., Push Day, Leg Day', hintStyle: const TextStyle(color: Colors.grey), enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: isDark ? Colors.grey : Colors.grey[300]!)))), actions: [
       TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel', style: TextStyle(color: Colors.grey))),
-      TextButton(onPressed: () async { if (folderController.text.isNotEmpty) { final db = await DatabaseService().database; await db.writeTxn(() async { final f = WorkoutFolder()..name = folderController.text; await db.workoutFolders.put(f); }); Navigator.pop(context); _refreshData(); ScaffoldMessenger.of(context).showSnackBar(SnackBar(backgroundColor: cardPurple, content: Text('Folder "${folderController.text}" created persistently!', style: TextStyle(color: isDark ? Colors.white : Colors.black)))); } }, child: const Text('Create', style: TextStyle(color: Colors.deepOrange))),
+      TextButton(onPressed: () async { if (folderController.text.isNotEmpty) { final db = await DatabaseService().database; await db.writeTxn(() async { final f = WorkoutFolder()..name = folderController.text; await db.workoutFolders.put(f); }); Navigator.pop(context); _refreshData(); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Created folder "${folderController.text}".'))); } }, child: Text('Create', style: TextStyle(color: accentRed, fontWeight: FontWeight.bold))),
     ]));
   }
 
@@ -1059,7 +1086,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel", style: TextStyle(color: Colors.grey))),
+            TextButton(onPressed: () => Navigator.pop(context), child: Text('Cancel', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant))),
             TextButton(
               onPressed: () async {
                 if (nameController.text.isNotEmpty && selectedTargetMuscles.isNotEmpty) {
@@ -1428,7 +1455,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
           const SliverToBoxAdapter(child: SizedBox(height: 150)),
         ]),
         DraggableScrollableSheet(
-          controller: _sheetController, initialChildSize: 0.05, minChildSize: 0.05, maxChildSize: 0.95, snap: true,
+          controller: _sheetController, initialChildSize: 0.085, minChildSize: 0.085, maxChildSize: 0.95, snap: true,
           builder: (context, scrollController) {
             return Container(
               decoration: BoxDecoration(
@@ -1438,7 +1465,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                 border: Border.all(color: colors.outlineVariant),
               ),
               child: ListView(controller: scrollController, padding: EdgeInsets.zero, physics: const ClampingScrollPhysics(), children: [
-                GestureDetector(key: _appDrawerKey, onTap: () { if (_sheetSize < 0.5) _sheetController.animateTo(0.95, duration: const Duration(milliseconds: 300), curve: Curves.easeOut); else _sheetController.animateTo(0.05, duration: const Duration(milliseconds: 300), curve: Curves.easeIn); }, child: Container(width: double.infinity, padding: const EdgeInsets.symmetric(vertical: 8), color: Colors.transparent, child: Center(child: AnimatedRotation(duration: const Duration(milliseconds: 200), turns: _sheetSize > 0.5 ? 0.5 : 0.0, child: Icon(Icons.keyboard_arrow_up, color: colors.onSurfaceVariant, size: 24))))),
+                GestureDetector(key: _appDrawerKey, onTap: () { if (_sheetSize < 0.5) _sheetController.animateTo(0.95, duration: const Duration(milliseconds: 300), curve: Curves.easeOut); else _sheetController.animateTo(0.085, duration: const Duration(milliseconds: 300), curve: Curves.easeIn); }, child: Container(width: double.infinity, constraints: const BoxConstraints(minHeight: 48), padding: const EdgeInsets.symmetric(vertical: 8), color: Colors.transparent, child: Center(child: AnimatedRotation(duration: const Duration(milliseconds: 200), turns: _sheetSize > 0.5 ? 0.5 : 0.0, child: Icon(Icons.keyboard_arrow_up, color: colors.onSurfaceVariant, size: 24))))),
                 if (_sheetSize > 0.15) ...[
                   TabBar(
                     controller: _tabController,
@@ -1666,37 +1693,90 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                 index: folderIndex++,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: ExpansionTile(
-                    initiallyExpanded: false,
-                    backgroundColor: colors.surface,
-                    collapsedBackgroundColor: colors.surface,
-                    tilePadding: const EdgeInsets.symmetric(horizontal: 16),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    collapsedShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    leading: Icon(Icons.folder_outlined, color: colors.primary, size: 24),
-                    title: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(child: Text(folder, style: TextStyle(color: colors.onSurface, fontWeight: FontWeight.w600, fontSize: 16))),
-                        IconButton(
-                          tooltip: 'Delete folder',
-                          icon: Icon(Icons.delete_outline, size: 18, color: colors.onSurfaceVariant),
-                          onPressed: () => _deleteFolder(folder),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
+                  child: GestureDetector(
+                    onLongPress: () {
+                      HapticFeedback.mediumImpact();
+                      _deleteFolder(folder);
+                    },
+                    child: Semantics(
+                      hint: 'Long-press to delete folder',
+                      child: ExpansionTile(
+                        initiallyExpanded: false,
+                        backgroundColor: colors.surface,
+                        collapsedBackgroundColor: colors.surface,
+                        tilePadding: const EdgeInsets.symmetric(horizontal: 16),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        collapsedShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        leading: Icon(Icons.folder_outlined, color: colors.primary, size: 24),
+                        title: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                folder,
+                                style: TextStyle(
+                                  color: colors.onSurface,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 16,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Open workout editor',
+                              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                              icon: Icon(
+                                Icons.playlist_play_rounded,
+                                size: 24,
+                                color: colors.primary,
+                              ),
+                              onPressed: () async {
+                                if (exercises.isEmpty) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Add exercises to "$folder" before starting a workout.',
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                final published = await Navigator.push<bool>(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => FolderWorkoutEditorScreen(
+                                      folderName: folder,
+                                      exercises: exercises,
+                                    ),
+                                  ),
+                                );
+                                if (published == true && mounted) {
+                                  _loadRecentMuscles();
+                                  _refreshData();
+                                }
+                              },
+                            ),
+                          ],
                         ),
-                      ],
+                        children: exercises.isEmpty
+                          ? [
+                              Padding(
+                                padding: const EdgeInsets.all(16.0),
+                                child: Text(
+                                  'Long-press an exercise in the library to add it here. Long-press this folder to delete it.',
+                                  style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+                                ),
+                              ),
+                            ]
+                          : exercises.map((ex) => _buildExerciseCard(
+                              ex,
+                              index: totalExerciseIndex++,
+                              scrollOffset: scrollOffset,
+                              viewportHeight: viewportHeight,
+                              baseOffset: 400,
+                              useScaling: false,
+                            )).toList(),
+                      ),
                     ),
-                    children: exercises.isEmpty 
-                      ? [Padding(padding: const EdgeInsets.all(16.0), child: Text("Long-press an exercise in the library to add it here.", style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13)))]
-                      : exercises.map((ex) => _buildExerciseCard(
-                          ex, 
-                          index: totalExerciseIndex++, 
-                          scrollOffset: scrollOffset, 
-                          viewportHeight: viewportHeight, 
-                          baseOffset: 400,
-                          useScaling: false,
-                        )).toList(),
                   ),
                 ),
               ),
@@ -1715,7 +1795,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
         title: Text("Delete Folder?"),
         content: Text("Are you sure you want to delete '$folderName'? Exercises inside will not be deleted, but they will be removed from this folder."),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel", style: TextStyle(color: Colors.grey))),
+          TextButton(onPressed: () => Navigator.pop(context), child: Text('Cancel', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant))),
           TextButton(
             onPressed: () async {
               final db = await DatabaseService().database;
@@ -1913,11 +1993,20 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             for (final (index, set) in log.sets.indexed)
                               if (set.sequence.isNotEmpty)
                                 Padding(
-                                  padding: const EdgeInsets.fromLTRB(24, 0, 16, 8),
-                                  child: Text([
-                                    'Set ${index + 1} · ${formatWeightReps(set.weight, set.reps)}',
-                                    ...set.sequence.map(formatSetStep),
-                                  ].join('\n'), style: Theme.of(context).textTheme.bodySmall),
+                                  padding: const EdgeInsets.fromLTRB(28, 0, 16, 8),
+                                  child: Text(
+                                    [
+                                      if (set.sequence.length == 1)
+                                        '↳ Set ${index + 1}: ${formatSetStep(set.sequence.first)}'
+                                      else ...[
+                                        '↳ Set ${index + 1} follow-up:',
+                                        ...set.sequence.map((step) => '   ${formatSetStep(step)}'),
+                                      ],
+                                    ].join('\n'),
+                                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
                                 ),
                           ]);
                         }).toList(),

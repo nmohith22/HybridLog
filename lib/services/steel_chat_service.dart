@@ -7,6 +7,7 @@ import '../models/fitness_schema.dart';
 import '../utils/weight_reps_format.dart';
 import 'database_service.dart';
 import 'equipment_profile_service.dart';
+import 'muscle_fatigue_service.dart';
 import 'needle_workout_service.dart';
 import 'progression_service.dart';
 import 'steel_guardrails.dart';
@@ -167,8 +168,23 @@ class SteelChatService {
       throw const FormatException('Keep each message under 1,200 characters.');
     }
 
+    final words = _normalize(request);
+    if (words == 'help me turn a workout into a draft') {
+      return const SteelChatReply(
+        text:
+            'Tell me one exercise, weight, and reps. For example: "Log Barbell Bench Press 135 lbs for 10, 8, and 6." I’ll prepare an unsaved draft for you to review.',
+      );
+    }
+
+    final askingForPlan = _looksLikePlanRequest(request);
+    final askingForDraft = _looksLikeDraftRequest(request, words);
+    final hasExplicitSetNumbers =
+        RegExp(r'\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|x|for)\s*\d+', caseSensitive: false)
+            .hasMatch(request);
+
     final type = NeedleWorkoutService.dataRecordType(request);
     if (type != null &&
+        !(askingForPlan && !hasExplicitSetNumbers) &&
         (SteelGuardrails.requestedMutation(request) != null ||
             (type == 'folder' || type == 'exercise') &&
                 NeedleWorkoutService.isDataRead(request))) {
@@ -184,110 +200,305 @@ class SteelChatService {
             );
     }
 
-    final words = _normalize(request);
-    final askingForDraftOrPlan = RegExp(
-          r'^(?:please |(?:can|could|would) you |(?:help me|i want to|id like to) )*(?:plan|build|make|suggest|recommend|log|record|draft)\b',
-        ).hasMatch(words) ||
-        words == 'help me turn a workout into a draft';
-    if (!askingForDraftOrPlan) {
-      return _answerHistory(request, sessionHistory, onProgress);
+    if (askingForPlan || askingForDraft) {
+      return _handleDraftOrPlan(request, words, sessionHistory, onProgress,
+          preferPlan: askingForPlan && !askingForDraft);
     }
 
-    await NeedleWorkoutService.ensureReady(
-        onProgress: onProgress ?? (_, __) {});
+    return _answerHistory(request, sessionHistory, onProgress);
+  }
+
+  static bool _looksLikePlanRequest(String request) {
+    final normalized = _normalize(request);
+    if (RegExp(r'\b(folder|folders|run|runs|exercise library)\b')
+        .hasMatch(normalized)) {
+      return false;
+    }
+    final hasSplit = _detectSplits(normalized).isNotEmpty;
+    final planVerb = RegExp(
+      r'\b(plan|build|suggest|recommend|routine|program|template|what should i train|next workout)\b',
+    ).hasMatch(normalized);
+    final makeWorkout = RegExp(r'\b(make|create|give me|put together)\b')
+            .hasMatch(normalized) &&
+        normalized.contains('workout');
+    final hasNumbers = RegExp(r'\b\d+\s*(?:lbs?|pounds?|reps?|x)\b')
+        .hasMatch(request.toLowerCase());
+    return !hasNumbers && (planVerb || makeWorkout || (hasSplit && normalized.contains('workout')));
+  }
+
+  static bool _looksLikeDraftRequest(String request, String words) {
+    if (RegExp(r'^(?:please |(?:can|could|would) you |(?:help me|i want to|id like to) )*(?:log|record|draft)\b')
+        .hasMatch(words)) {
+      return true;
+    }
+    return RegExp(
+      r'\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?)\s*(?:x|for)\s*\d+',
+      caseSensitive: false,
+    ).hasMatch(request);
+  }
+
+  static List<String> _detectSplits(String normalized) {
+    final splits = <String>[];
+    const keywords = {
+      'push': 'Push',
+      'pull': 'Pull',
+      'leg': 'Legs',
+      'legs': 'Legs',
+      'upper': 'Upper',
+      'lower': 'Lower',
+      'fullbody': 'Fullbody',
+      'full body': 'Fullbody',
+      'shoulder': 'Shoulders',
+      'shoulders': 'Shoulders',
+      'arm': 'Arms',
+      'arms': 'Arms',
+      'back': 'Back',
+      'chest': 'Chest',
+      'posterior': 'Posterior',
+      'anterior': 'Anterior',
+    };
+    for (final entry in keywords.entries) {
+      if (RegExp('\\b${RegExp.escape(entry.key)}\\b').hasMatch(normalized) &&
+          !splits.contains(entry.value)) {
+        splits.add(entry.value);
+      }
+    }
+    return splits;
+  }
+
+  static Future<SteelChatReply> _handleDraftOrPlan(
+    String request,
+    String words,
+    List<Map<String, String>> sessionHistory,
+    void Function(int, int)? onProgress, {
+    required bool preferPlan,
+  }) async {
     final db = await DatabaseService().database;
     final exercises = await db.exercises.where().sortByName().findAll();
-    final documents = await _loadDocuments(db, exercises);
-    final sources = rankDocuments(request, documents);
+    final workouts = await db.dailyWorkouts.where().sortByDateDesc().findAll();
     final unavailable = await EquipmentProfileService.loadUnavailable();
-    final exerciseCandidates = rankDocuments(
-      request,
-      documents.where((document) => document.kind == 'exercise').toList(),
-      limit: 20,
-    ).map((document) => document.evidence['name']).whereType<String>().toList();
-    final retrieved = sources.take(8).toList();
 
-    final input = jsonEncode({
-      'user_message': request,
-      'recent_conversation': sessionHistory,
-      'retrieved_local_records':
-          retrieved.map((source) => source.evidence).toList(),
-      'record_sources': retrieved.map((source) => source.label).toList(),
-      'exercise_candidates': exerciseCandidates,
-      'saved_unavailable_equipment': unavailable.toList(),
-      'today': _date(DateTime.now()),
-    });
-    await NeedleWorkoutService.resetConversation();
-    final raw = await NeedleWorkoutService.completeLocally(input);
-    final decoded = _decode(raw);
-    final calls = decoded['function_calls'];
-    if (calls is! List || calls.isEmpty) {
-      return SteelChatReply(
-        text: words.contains('draft') || words.startsWith('log')
-            ? 'Tell me the exercise and the weight and reps for each set. For example, bench press at 135 lbs for 8 and 6 reps.'
-            : 'Choose Build a workout to plan a session around your equipment and the muscles you want to train.',
-      );
-    }
-
-    final call = calls.first;
-    if (call is! Map || call['name'] is! String) {
-      throw const FormatException('Steel returned an invalid response.');
-    }
-    final arguments = _arguments(call['arguments']);
-    switch (call['name']) {
-      case 'answer_user':
-        final answer = arguments['response'] ?? arguments['answer'];
-        if (answer is! String ||
-            answer.trim().isEmpty ||
-            answer.length > 1200) {
-          throw const FormatException('Steel returned an empty reply.');
-        }
-        return SteelChatReply(
-          text: answer.trim(),
-          sources: retrieved.map((source) => source.label).toList(),
-        );
-      case 'draft_workout_log':
-        final draft = NeedleWorkoutService.parseWorkoutLogResponse(
-          jsonEncode(arguments),
-          exercises,
-        );
+    if (!preferPlan) {
+      final parsedLocal = _tryParseLocalDraft(request, exercises);
+      if (parsedLocal != null) {
         return SteelChatReply(
           text:
-              'I’ve prepared a draft for you to review. Nothing has been saved.',
-          sources: retrieved.map((source) => source.label).toList(),
-          draft: draft,
+              'I prepared an unsaved draft for ${parsedLocal.exercise.name}. Review the sets before saving.',
+          draft: parsedLocal,
         );
-      case 'select_exercises':
-        final names = arguments['exercise_names'];
-        if (names is! List) {
-          throw const FormatException('Steel could not form an exercise list.');
-        }
-        final byName = {
-          for (final exercise in exercises)
-            exercise.name.toLowerCase(): exercise
-        };
-        final selected = <Exercise>[];
-        for (final name in names.whereType<String>()) {
-          final exercise = byName[name.toLowerCase()];
-          if (exercise != null &&
-              !selected.any((item) => item.id == exercise.id)) {
-            selected.add(exercise);
+      }
+    }
+
+    try {
+      await NeedleWorkoutService.ensureReady(
+          onProgress: onProgress ?? (_, __) {});
+      final documents = await _loadDocuments(db, exercises);
+      final sources = rankDocuments(request, documents, limit: 4);
+      final exerciseCandidates = rankDocuments(
+        request,
+        documents.where((document) => document.kind == 'exercise').toList(),
+        limit: 12,
+      )
+          .map((document) => document.evidence['name'])
+          .whereType<String>()
+          .toList();
+      final compactHistory = sessionHistory.length <= 4
+          ? sessionHistory
+          : sessionHistory.sublist(sessionHistory.length - 4);
+      final input = jsonEncode({
+        'user_message': request,
+        'recent_conversation': compactHistory
+            .map((m) => {
+                  'role': m['role'],
+                  'content': (m['content'] ?? '').length > 160
+                      ? (m['content'] ?? '').substring(0, 160)
+                      : (m['content'] ?? ''),
+                })
+            .toList(),
+        'record_sources': sources.map((source) => source.label).toList(),
+        'exercise_candidates': exerciseCandidates,
+        'unavailable_equipment': unavailable.toList(),
+        'today': _date(DateTime.now()),
+      });
+      await NeedleWorkoutService.resetConversation();
+      final raw = await NeedleWorkoutService.completeLocally(input);
+      final decoded = _decodeOrNull(raw);
+      final calls = decoded?['function_calls'];
+      if (calls is List && calls.isNotEmpty) {
+        final call = calls.first;
+        if (call is Map && call['name'] is String) {
+          final arguments = _arguments(call['arguments']);
+          switch (call['name']) {
+            case 'answer_user':
+              final answer = arguments['response'] ?? arguments['answer'];
+              if (answer is String &&
+                  answer.trim().isNotEmpty &&
+                  answer.length <= 1200) {
+                return SteelChatReply(
+                  text: answer.trim(),
+                  sources: sources.map((source) => source.label).toList(),
+                );
+              }
+            case 'draft_workout_log':
+              final draft = NeedleWorkoutService.parseWorkoutLogResponse(
+                jsonEncode(arguments),
+                exercises,
+              );
+              return SteelChatReply(
+                text:
+                    'I’ve prepared a draft for you to review. Nothing has been saved.',
+                sources: sources.map((source) => source.label).toList(),
+                draft: draft,
+              );
+            case 'select_exercises':
+              final names = arguments['exercise_names'];
+              if (names is List) {
+                final byName = {
+                  for (final exercise in exercises)
+                    exercise.name.toLowerCase(): exercise
+                };
+                final selected = <Exercise>[];
+                for (final name in names.whereType<String>()) {
+                  final exercise = byName[name.toLowerCase()];
+                  if (exercise != null &&
+                      !selected.any((item) => item.id == exercise.id)) {
+                    selected.add(exercise);
+                  }
+                  if (selected.length == 8) break;
+                }
+                if (selected.isNotEmpty) {
+                  return SteelChatReply(
+                    text:
+                        'Here are exercises from your library that fit your request. This is a suggestion; I haven’t saved anything.',
+                    sources: sources.map((source) => source.label).toList(),
+                    selectedExercises: List.unmodifiable(selected),
+                  );
+                }
+              }
           }
-          if (selected.length == 8) break;
         }
-        if (selected.isEmpty) {
-          throw const FormatException(
-              'I couldn’t match the suggested exercises to your library.');
+      }
+    } on UnsupportedError {
+    } on PlatformException {
+    } on StateError {
+    } on FormatException {
+    } on MissingPluginException {
+    }
+
+    if (preferPlan) {
+      final now = DateTime.now();
+      final sessions = <DateTime, Map<String, double>>{};
+      for (final workout in workouts.where(
+          (w) => !w.date.isBefore(now.subtract(MuscleFatigueService.window)))) {
+        final day = sessions.putIfAbsent(workout.date, () => {});
+        for (final entry in MuscleFatigueService.workoutLoad(workout).entries) {
+          day.update(entry.key, (value) => value + entry.value,
+              ifAbsent: () => entry.value);
         }
+      }
+      final fatigue = MuscleFatigueService.recentLoad(sessions, now)
+          .map((muscle, load) => MapEntry(muscle, load.clamp(0.0, 1.0)));
+      final detected = _detectSplits(words);
+      final splits = detected.isEmpty ? ['Fullbody'] : detected;
+      final plan = await NeedleWorkoutService.generate(
+        exercises: exercises,
+        history: workouts,
+        splits: splits,
+        includeNewExercises: true,
+        fatigue: fatigue,
+        unavailable: const {},
+        unavailableEquipment: unavailable,
+      );
+      if (plan.isNotEmpty) {
         return SteelChatReply(
           text:
-              'Here are exercises from your library that fit your request. This is a suggestion; I haven’t saved anything.',
-          sources: retrieved.map((source) => source.label).toList(),
-          selectedExercises: List.unmodifiable(selected),
+              'Here’s a ${splits.join(' & ')} suggestion based on your history, equipment, and recovery. Nothing has been saved.',
+          selectedExercises: List.unmodifiable(plan),
         );
-      default:
-        throw const FormatException('Steel selected an unsupported tool.');
+      }
     }
+
+    return SteelChatReply(
+      text: preferPlan
+          ? 'I couldn’t find matching exercises for that request. Try Build a workout or adjust your equipment profile.'
+          : 'Tell me the exercise, weight, and reps for each set. For example: "Log Barbell Bench Press 135 lbs for 10, 8, and 6."',
+    );
+  }
+
+  static WorkoutLogDraft? _tryParseLocalDraft(
+    String request,
+    List<Exercise> exercises,
+  ) {
+    final normalized = _normalize(request);
+    Exercise? bestMatch;
+    var bestLength = 0;
+    for (final exercise in exercises) {
+      final candidate = _normalize(exercise.name);
+      if (candidate.isNotEmpty &&
+          normalized.contains(candidate) &&
+          candidate.length > bestLength) {
+        bestMatch = exercise;
+        bestLength = candidate.length;
+      }
+    }
+    if (bestMatch == null) {
+      final requestTerms = _terms(request);
+      var bestOverlap = 0;
+      for (final exercise in exercises) {
+        final overlap = _terms(exercise.name).intersection(requestTerms).length;
+        if (overlap >= 2 && overlap > bestOverlap) {
+          bestMatch = exercise;
+          bestOverlap = overlap;
+        }
+      }
+    }
+    if (bestMatch == null) return null;
+
+    final sets = <SetLog>[];
+    final pairPattern = RegExp(
+      r'(\d+(?:\.\d+)?)\s*(?:lbs?|pounds?)?\s*(?:x|×|for)\s*(\d+)',
+      caseSensitive: false,
+    );
+    final multiRepPattern = RegExp(
+      r'(\d+(?:\.\d+)?)\s*(?:lbs?|pounds?)\s*(?:for|at)\s*([\d,\s]+(?:and\s*\d+)?)',
+      caseSensitive: false,
+    );
+    final multiMatch = multiRepPattern.firstMatch(request);
+    if (multiMatch != null) {
+      final weight = double.tryParse(multiMatch.group(1)!);
+      final repNumbers = RegExp(r'\d+')
+          .allMatches(multiMatch.group(2)!)
+          .map((m) => int.tryParse(m.group(0)!))
+          .whereType<int>()
+          .where((r) => r >= 1 && r <= 100)
+          .toList();
+      if (weight != null && weight >= 0 && weight <= 2000 && repNumbers.isNotEmpty) {
+        for (final reps in repNumbers.take(20)) {
+          sets.add(SetLog()
+            ..weight = weight
+            ..reps = reps);
+        }
+      }
+    }
+    if (sets.isEmpty) {
+      for (final match in pairPattern.allMatches(request)) {
+        final weight = double.tryParse(match.group(1)!);
+        final reps = int.tryParse(match.group(2)!);
+        if (weight != null &&
+            reps != null &&
+            weight >= 0 &&
+            weight <= 2000 &&
+            reps >= 1 &&
+            reps <= 100) {
+          sets.add(SetLog()
+            ..weight = weight
+            ..reps = reps);
+        }
+        if (sets.length == 20) break;
+      }
+    }
+    if (sets.isEmpty) return null;
+    return WorkoutLogDraft(exercise: bestMatch, sets: List.unmodifiable(sets));
   }
 
   static Future<SteelChatReply> _answerHistory(
@@ -318,6 +529,42 @@ class SteelChatService {
     final db = await DatabaseService().database;
     final workouts = await db.dailyWorkouts.where().sortByDateDesc().findAll();
     final runs = await db.runningLogs.where().sortByDateDesc().findAll();
+    if (RegExp(r'\b(recover|recovered|fatigue|fatigued|sore|fresh|ready to train|what should i train)\b')
+        .hasMatch(words)) {
+      final now = DateTime.now();
+      final sessions = <DateTime, Map<String, double>>{};
+      for (final workout in workouts.where(
+          (w) => !w.date.isBefore(now.subtract(MuscleFatigueService.window)))) {
+        final day = sessions.putIfAbsent(workout.date, () => {});
+        for (final entry in MuscleFatigueService.workoutLoad(workout).entries) {
+          day.update(entry.key, (value) => value + entry.value,
+              ifAbsent: () => entry.value);
+        }
+      }
+      final load = MuscleFatigueService.recentLoad(sessions, now);
+      if (load.isEmpty) {
+        return const SteelChatReply(
+          text:
+              'All tracked muscle groups look recovered based on your recent logs. You can train any split today.',
+        );
+      }
+      final tired = load.entries.where((e) => e.value >= 0.35).toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      final topTired = tired
+          .take(3)
+          .map((e) => e.key.replaceAll('_', ' '))
+          .join(', ');
+      if (tired.isEmpty) {
+        return const SteelChatReply(
+          text:
+              'Your recent training load is light across the board, so most muscles look ready to train.',
+        );
+      }
+      return SteelChatReply(
+        text:
+            'Your most fatigued areas right now are $topTired. Consider training a different muscle group today.',
+      );
+    }
     final names = workouts
         .expand((w) => w.trainingExercises)
         .map((ex) => ex.exerciseName)
@@ -692,14 +939,15 @@ class SteelChatService {
     return documents;
   }
 
-  static Map<String, dynamic> _decode(String raw) {
+  static Map<String, dynamic>? _decodeOrNull(String raw) {
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      if (decoded is Map && decoded['success'] != false) {
+        return Map<String, dynamic>.from(decoded);
+      }
     } on FormatException {
-      // The model output is not trusted as display text when it is malformed.
     }
-    throw const FormatException('Steel returned an unreadable response.');
+    return null;
   }
 
   static Map<String, dynamic> _arguments(Object? value) {

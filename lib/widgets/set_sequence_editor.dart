@@ -2,16 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/fitness_schema.dart';
+import '../utils/weight_reps_format.dart';
 
 class SetSequenceEditor extends StatelessWidget {
   final SetLog set;
   final VoidCallback onChanged;
+  final VoidCallback? onBeforeChange;
   final Future<Exercise?> Function() chooseExercise;
 
   const SetSequenceEditor({
     super.key,
     required this.set,
     required this.onChanged,
+    this.onBeforeChange,
     required this.chooseExercise,
   });
 
@@ -33,25 +36,30 @@ class SetSequenceEditor extends StatelessWidget {
                   step.exerciseName != null
                       ? 'Superset · ${step.exerciseName}'
                       : step.pauseSeconds != null
-                          ? 'Rest-pause'
+                          ? 'Rest-pause · then continue'
                           : 'Dropset',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                       color: colors.onSurface, fontWeight: FontWeight.w600),
                 )),
                 IconButton(
                   tooltip: 'Remove step',
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                   icon: const Icon(Icons.close, size: 18),
                   onPressed: () {
+                    onBeforeChange?.call();
                     set.subSets.remove(step);
                     onChanged();
                   },
                 ),
               ]),
+              const SizedBox(height: 6),
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (step.pauseSeconds != null) ...[
                   Expanded(
                       child: _number(
-                          'Seconds',
+                          'Sec',
                           step.pauseSeconds.toString(),
                           (value) => step.pauseSeconds =
                               int.tryParse(value)?.clamp(0, 60) ?? 0,
@@ -64,12 +72,8 @@ class SetSequenceEditor extends StatelessWidget {
                 ],
                 Expanded(
                     child: _number(
-                        'Weight',
-                        step.weight == 0
-                            ? ''
-                            : step.weight
-                                .toString()
-                                .replaceFirst(RegExp(r'\.0$'), ''),
+                        'lbs',
+                        step.weight == 0 ? '' : formatWeightValue(step.weight),
                         (value) => step.weight = double.tryParse(value) ?? 0,
                         decimal: true)),
                 const SizedBox(width: 8),
@@ -85,15 +89,22 @@ class SetSequenceEditor extends StatelessWidget {
         Wrap(spacing: 4, children: [
           TextButton(
               onPressed: () {
-                set.subSets.add(SubSetLog());
+                onBeforeChange?.call();
+                final latest = set.subSets.lastOrNull;
+                set.subSets.add(SubSetLog()
+                  ..weight = latest?.weight ?? set.weight
+                  ..reps = latest?.reps ?? set.reps);
                 onChanged();
               },
               child: const Text('Add dropset')),
           TextButton(
               onPressed: () {
+                onBeforeChange?.call();
+                final latest = set.subSets.lastOrNull;
                 set.subSets.add(SubSetLog()
                   ..pauseSeconds = 15
-                  ..weight = set.subSets.lastOrNull?.weight ?? set.weight);
+                  ..weight = latest?.weight ?? set.weight
+                  ..reps = latest?.reps ?? set.reps);
                 onChanged();
               },
               child: const Text('Add rest-pause')),
@@ -101,6 +112,7 @@ class SetSequenceEditor extends StatelessWidget {
               onPressed: () async {
                 final exercise = await chooseExercise();
                 if (!context.mounted || exercise == null) return;
+                onBeforeChange?.call();
                 set.subSets.add(SubSetLog()
                   ..exerciseName = exercise.name
                   ..targetMuscles = (exercise.targetMuscles.isEmpty

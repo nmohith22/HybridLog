@@ -21,29 +21,30 @@ void main() {
       );
 
       final red = Paint()..color = const Color(0xFFD93846);
+      final plate = Paint()..color = const Color(0xFFE5636C);
       Path polygon(List<Offset> points) => Path()..addPolygon(points, true);
       canvas
         ..drawPath(polygon(const [
-          Offset(350, 280), Offset(415, 280), Offset(355, 730), Offset(290, 730),
+          Offset(303, 280), Offset(368, 280), Offset(308, 730), Offset(243, 730),
         ]), red)
         ..drawPath(polygon(const [
-          Offset(530, 280), Offset(595, 280), Offset(535, 730), Offset(470, 730),
+          Offset(483, 280), Offset(548, 280), Offset(488, 730), Offset(423, 730),
         ]), red)
         ..drawPath(polygon(const [
-          Offset(710, 280), Offset(775, 280), Offset(715, 730), Offset(650, 730),
+          Offset(663, 280), Offset(728, 280), Offset(668, 730), Offset(603, 730),
         ]), red)
         ..drawPath(polygon(const [
-          Offset(656, 680), Offset(780, 680), Offset(773, 730), Offset(650, 730),
+          Offset(611, 672), Offset(823, 672), Offset(815, 730), Offset(603, 730),
         ]), red)
-        ..drawPath(polygon(const [Offset(278, 462), Offset(289, 462), Offset(273, 580), Offset(262, 580)]), Paint()..color = const Color(0xFFE5636C))
-        ..drawPath(polygon(const [Offset(291, 462), Offset(302, 462), Offset(286, 580), Offset(275, 580)]), Paint()..color = const Color(0xFFE5636C))
-        ..drawPath(polygon(const [Offset(304, 462), Offset(315, 462), Offset(299, 580), Offset(288, 580)]), Paint()..color = const Color(0xFFE5636C))
-        ..drawPath(polygon(const [Offset(578, 462), Offset(589, 462), Offset(573, 580), Offset(562, 580)]), Paint()..color = const Color(0xFFE5636C))
-        ..drawPath(polygon(const [Offset(591, 462), Offset(602, 462), Offset(586, 580), Offset(575, 580)]), Paint()..color = const Color(0xFFE5636C))
-        ..drawPath(polygon(const [Offset(604, 462), Offset(615, 462), Offset(599, 580), Offset(588, 580)]), Paint()..color = const Color(0xFFE5636C))
+        ..drawPath(polygon(const [Offset(231, 462), Offset(242, 462), Offset(226, 580), Offset(215, 580)]), plate)
+        ..drawPath(polygon(const [Offset(244, 462), Offset(255, 462), Offset(239, 580), Offset(228, 580)]), plate)
+        ..drawPath(polygon(const [Offset(257, 462), Offset(268, 462), Offset(252, 580), Offset(241, 580)]), plate)
+        ..drawPath(polygon(const [Offset(531, 462), Offset(542, 462), Offset(526, 580), Offset(515, 580)]), plate)
+        ..drawPath(polygon(const [Offset(544, 462), Offset(555, 462), Offset(539, 580), Offset(528, 580)]), plate)
+        ..drawPath(polygon(const [Offset(557, 462), Offset(568, 462), Offset(552, 580), Offset(541, 580)]), plate)
         ..drawRRect(
           RRect.fromRectAndRadius(
-            const Rect.fromLTWH(250, 507, 380, 28), const Radius.circular(14),
+            const Rect.fromLTWH(203, 507, 380, 28), const Radius.circular(14),
           ),
           Paint()..color = const Color(0xFFF4EDE8),
         );

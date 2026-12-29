@@ -467,7 +467,9 @@ class _SteelChatDialogState extends State<SteelChatDialog> {
           ...lines.map((line) => Padding(
               padding: const EdgeInsets.only(top: 3),
               child: Text(line,
-                  style: TextStyle(color: theme.subText, fontSize: 11)))),
+                  style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontSize: 12)))),
         ]),
       );
 }
