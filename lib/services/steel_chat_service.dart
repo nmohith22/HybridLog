@@ -597,6 +597,9 @@ class SteelChatService {
         ],
       );
     }
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final tomorrow = DateTime(today.year, today.month, today.day + 1);
     final names = workouts
         .expand((w) => w.trainingExercises)
         .map((ex) => ex.exerciseName)
@@ -605,49 +608,63 @@ class SteelChatService {
     final matched = _matchedExercises(question, names);
     final explicitTypes =
         NeedleWorkoutService.dataRecordTypes(question).toSet();
-    final date = NeedleWorkoutService.requestedDateIn(question);
-    final followUp = matched.isEmpty &&
-        explicitTypes.isEmpty &&
-        RegExp(r'\b(that|those|it|time before|previous one|how about|what about)\b')
-            .hasMatch(words);
-    final prior = followUp
-        ? sessionHistory.reversed
-            .where((turn) => turn['role'] == 'user')
-            .map((turn) => turn['content'] ?? '')
-            .firstWhere(
-                (text) =>
-                    _matchedExercises(text, names).isNotEmpty ||
-                    NeedleWorkoutService.dataRecordTypes(text)
-                        .any((type) => type == 'run' || type == 'workout') ||
-                    RegExp(r'\b(last time|my training)\b')
-                        .hasMatch(_normalize(text)),
-                orElse: () => '')
+    final dateDetails = NeedleWorkoutService.requestedDateDetails(question, now: now);
+    final explicitPeriod = _parsePeriod(question, words, today, dateDetails);
+    final asksExplicitlyForFuture = RegExp(
+      r'\b(future|upcoming|scheduled|planned|tomorrow|next week|next month|next year)\b',
+    ).hasMatch(words);
+    final isFollowUp = RegExp(
+      r'\b(that|those|it|time before|previous one|one before|day before|next day|how about|what about|and\s+|same\s+)\b',
+    ).hasMatch(words) || (explicitTypes.isEmpty && matched.isEmpty && explicitPeriod != null && words.split(' ').length <= 5);
+
+    final priorUserTurns = sessionHistory.reversed
+        .where((turn) => turn['role'] == 'user')
+        .map((turn) => turn['content'] ?? '')
+        .toList();
+    final prior = isFollowUp
+        ? priorUserTurns.firstWhere(
+            (text) {
+              final norm = _normalize(text);
+              return _matchedExercises(text, names).isNotEmpty ||
+                  NeedleWorkoutService.dataRecordTypes(text)
+                      .any((type) => type == 'run' || type == 'workout') ||
+                  NeedleWorkoutService.requestedDateDetails(text, now: now) !=
+                      null ||
+                  _detectIntent(norm, null) != null ||
+                  RegExp(r'\b(last time|my training|longest|shortest|heaviest|average|total)\b')
+                      .hasMatch(norm);
+            },
+            orElse: () => '',
+          )
         : '';
+    final priorWords = _normalize(prior);
+    final priorDate = prior.isEmpty
+        ? null
+        : NeedleWorkoutService.requestedDateDetails(prior, now: now);
+
     final selectedNames =
         matched.isNotEmpty ? matched : _matchedExercises(prior, names);
     final types = explicitTypes.isNotEmpty
         ? explicitTypes
         : NeedleWorkoutService.dataRecordTypes(prior).toSet();
-    final week = RegExp(r'\b(this|current|last|previous) week\b')
-        .firstMatch(words)
-        ?.group(1);
+
     final knownHistory = selectedNames.isNotEmpty ||
         types.contains('run') ||
         types.contains('workout') ||
-        date != null &&
-            (types.contains('exercise') ||
-                words.startsWith('what did i do ')) ||
-        RegExp(r'\b(last time|training|history|logged|lifted|pr)\b')
+        dateDetails != null ||
+        explicitPeriod != null ||
+        _detectIntent(words, null) != null ||
+        RegExp(r'\b(last time|training|history|logged|lifted|ran|miles?|pr|volume|average|avg|streak|favorite|top)\b')
             .hasMatch(words) ||
         prior.isNotEmpty;
     if (!knownHistory) {
       return const SteelChatReply(
         text:
-            'I can help with your workouts and runs. Ask what you lifted last time, how many sessions you logged this week, or what to put in your next workout.',
+            'Ask me anything about your workouts or runs — like your longest run this year, what you lifted on 12/24/26, how this month compares to last month, or your heaviest bench press.',
       );
     }
 
-    String? view;
+    String? modelView;
     try {
       await NeedleWorkoutService.ensureReady(
           onProgress: onProgress ?? (_, __) {});
@@ -657,51 +674,62 @@ class SteelChatService {
             : 'Previous question: $prior\nFollow-up: $question',
         tools: _historyTools,
       );
-      view = NeedleWorkoutService.readToolFields(
+      modelView = NeedleWorkoutService.readToolFields(
           raw, _historyTool, _historyTools)?['view'] as String?;
     } on UnsupportedError {
-      // Local records still answer the question on a device without Needle.
     } on PlatformException {
-      // A failed inference does not make the retrieved records unavailable.
     } on StateError {
-      // The native runtime may fail to initialize.
     } on FormatException {
-      // The bundled model may be unreadable.
     }
-    // ponytail: prioritize explicit cues where the small extraction model
-    // abstains or confuses a statistic; richer phrasing can use its view.
-    if (RegExp(r'\b(heaviest|highest weight|personal record|pr|max weight)\b')
-        .hasMatch(words)) {
-      view = 'heaviest';
-    } else if (RegExp(r'\b(compare|progress|improv\w*|better)\b')
-        .hasMatch(words)) {
-      view = 'compare';
-    } else if (RegExp(r'\b(how many|total|how much mileage)\b')
-        .hasMatch(words)) {
-      view = 'count';
-    } else if (RegExp(r'\b(summarize|recap|weekly)\b').hasMatch(words)) {
-      view = 'weekly';
-    } else if (RegExp(
-            r'\b(last time|last workout|last run|latest|most recent|time before)\b')
-        .hasMatch(words)) {
+    String? view = _detectIntent(words, dateDetails);
+    if (view == null &&
+        prior.isNotEmpty &&
+        !RegExp(r'\b(day before|next day)\b').hasMatch(words)) {
+      view = _detectIntent(priorWords, priorDate);
+    }
+    view ??= modelView ?? 'latest';
+
+    _QueryPeriod period = explicitPeriod ??
+        (prior.isEmpty || view == 'compare' || view == 'heaviest' || view == 'longest' || view == 'shortest'
+            ? _QueryPeriod.none()
+            : (_parsePeriod(prior, priorWords, today, priorDate) ?? _QueryPeriod.none()));
+
+    if (RegExp(r'\b(day before|previous day)\b').hasMatch(words) && priorDate != null) {
+      final shifted = DateTime(priorDate.date.year, priorDate.date.month, priorDate.date.day - 1);
+      period = _QueryPeriod.exactDay(shifted, explicitYear: true);
       view = 'latest';
-    } else if (date != null) {
+    } else if (RegExp(r'\bnext day\b').hasMatch(words) && priorDate != null) {
+      final shifted = DateTime(priorDate.date.year, priorDate.date.month, priorDate.date.day + 1);
+      period = _QueryPeriod.exactDay(shifted, explicitYear: true);
       view = 'latest';
+    }
+    if (view == 'weekly' && !period.hasBounds) {
+      final start = DateTime(today.year, today.month, today.day - today.weekday + 1);
+      period = _QueryPeriod.range(start, DateTime(start.year, start.month, start.day + 7), 'this week');
     }
 
-    final now = DateTime.now();
-    final lastWeek = week == 'last' || week == 'previous';
-    final start = DateTime(
-        now.year, now.month, now.day - now.weekday + 1 - (lastWeek ? 7 : 0));
-    final end = DateTime(start.year, start.month, start.day + 7);
-    final requestedDay = date ??
-        (prior.isEmpty || view == 'compare'
-            ? null
-            : NeedleWorkoutService.requestedDateIn(prior));
-    bool inPeriod(DateTime value) {
-      if (requestedDay != null) return _date(value) == _date(requestedDay);
-      return week == null && view != 'weekly' ||
-          !value.isBefore(start) && value.isBefore(end);
+    final allowFuture = asksExplicitlyForFuture ||
+        (period.year != null && period.year! > today.year) ||
+        (period.exactDay != null && period.exactDay!.isAfter(today));
+
+    bool withinFutureLimit(DateTime value) {
+      if (allowFuture) return true;
+      return value.isBefore(tomorrow);
+    }
+
+    bool matchesDate(DateTime value) {
+      if (period.exactDay != null) {
+        if (period.explicitYear) {
+          return _date(value) == _date(period.exactDay!);
+        }
+        return value.month == period.exactDay!.month &&
+            value.day == period.exactDay!.day &&
+            withinFutureLimit(value);
+      }
+      if (!withinFutureLimit(value)) return false;
+      if (period.start != null && value.isBefore(period.start!)) return false;
+      if (period.end != null && !value.isBefore(period.end!)) return false;
+      return true;
     }
 
     final runOnly = types.contains('run') &&
@@ -709,54 +737,62 @@ class SteelChatService {
         selectedNames.isEmpty;
     final includeRuns = runOnly ||
         types.contains('run') ||
-        selectedNames.isEmpty && !types.contains('workout') && view == 'weekly';
-    final strength = runOnly
+        selectedNames.isEmpty &&
+            !types.contains('workout') &&
+            (view == 'weekly' || period.exactDay != null);
+
+    var strength = runOnly
         ? <DailyWorkout>[]
         : workouts
             .where((workout) =>
-                inPeriod(workout.date) &&
+                matchesDate(workout.date) &&
                 (selectedNames.isEmpty ||
                     workout.trainingExercises
                         .any((ex) => selectedNames.contains(ex.exerciseName))))
             .toList();
-    final running = includeRuns
-        ? runs.where((run) => inPeriod(run.date)).toList()
+    var running = includeRuns
+        ? runs.where((run) => matchesDate(run.date)).toList()
         : <RunningLog>[];
+
+    if (period.exactDay != null && !period.explicitYear) {
+      final candidateDates = <DateTime>[
+        ...strength.map((w) => w.date),
+        ...running.map((r) => r.date),
+      ]..sort((a, b) => b.compareTo(a));
+      if (candidateDates.isNotEmpty) {
+        final chosenDay = _date(candidateDates.first);
+        strength = strength.where((w) => _date(w.date) == chosenDay).toList();
+        running = running.where((r) => _date(r.date) == chosenDay).toList();
+      }
+    }
+
     final activity = runOnly ? 'run' : 'workout';
     final focus =
         selectedNames.isEmpty ? '' : ' with ${selectedNames.join(' or ')}';
+    final periodLabel = period.label.isEmpty ? '' : ' ${period.label}';
     if (strength.isEmpty && running.isEmpty) {
-      final period = requestedDay != null
-          ? ' on ${_date(requestedDay)}'
-          : week != null || view == 'weekly'
-              ? (lastWeek ? ' last week' : ' this week')
-              : '';
+      final missingDate = period.exactDay != null
+          ? (period.explicitYear
+              ? ' on ${_date(period.exactDay!)}'
+              : ' on ${_shortMonthDay(period.exactDay!)}')
+          : periodLabel;
       return SteelChatReply(
-          text: 'I don’t see a logged $activity$focus$period.');
+        text: 'I don’t see a logged $activity$focus$missingDate.',
+      );
     }
 
     Iterable<LoggedExercise> exercises(DailyWorkout w) =>
         w.trainingExercises.where((ex) =>
             selectedNames.isEmpty || selectedNames.contains(ex.exerciseName));
+
     if (selectedNames.length == 1 &&
         RegExp(r'\b(next time|next session|aim for)\b').hasMatch(words)) {
       final name = selectedNames.single;
       final target = ProgressionService.suggestNextTarget(name, strength);
       if (target != null) {
         return SteelChatReply(
-          headline: 'Next session target',
           text:
               'For your next $name session, try ${formatWeightReps(target.weight, target.reps)}. ${target.rationale}',
-          sections: [
-            SteelReplySection(
-              title: name,
-              badge: 'Target',
-              rows: [
-                formatWeightReps(target.weight, target.reps),
-                target.rationale,
-              ],
-            ),
-          ],
           sources: target.supportingSessions
               .map((session) =>
                   '${_date(session.date)} · ${formatWeightReps(session.topWeight, session.topWeightReps)}')
@@ -764,6 +800,73 @@ class SteelChatService {
         );
       }
     }
+
+    if ((view == 'longest' || view == 'shortest') && running.isNotEmpty && (runOnly || strength.isEmpty)) {
+      final sortedRuns = running.toList()
+        ..sort((a, b) {
+          final byMiles = view == 'longest'
+              ? b.miles.compareTo(a.miles)
+              : a.miles.compareTo(b.miles);
+          if (byMiles != 0) return byMiles;
+          return b.date.compareTo(a.date);
+        });
+      final winner = sortedRuns.first;
+      final word = view == 'longest' ? 'longest' : 'shortest';
+      final scope = period.label.isEmpty ? 'overall' : period.label;
+      final unit = winner.miles == 1 ? 'mile' : 'miles';
+      final runnerUp = sortedRuns.length > 1
+          ? ' Next ${view == 'longest' ? 'longest' : 'shortest'} was ${sortedRuns[1].miles} mi on ${_date(sortedRuns[1].date)}.'
+          : '';
+      return SteelChatReply(
+        text:
+            'Your $word run $scope was ${winner.miles} $unit on ${_date(winner.date)}.$runnerUp',
+        sources: ['${_date(winner.date)} · ${winner.miles} mi'],
+      );
+    }
+
+    if (view == 'average') {
+      final parts = <String>[];
+      if (includeRuns && running.isNotEmpty) {
+        final totalMiles = running.fold<int>(0, (sum, run) => sum + run.miles);
+        final avg = totalMiles / running.length;
+        final avgText = avg % 1 == 0 ? avg.toInt().toString() : avg.toStringAsFixed(1);
+        parts.add(
+            'Your average run$periodLabel is $avgText miles across ${running.length} ${running.length == 1 ? 'run' : 'runs'} ($totalMiles mi total).');
+      }
+      if (!runOnly && strength.isNotEmpty) {
+        final totalSets = strength
+            .expand(exercises)
+            .expand((ex) => ex.sets)
+            .length;
+        final avgSets = totalSets / strength.length;
+        final avgText = avgSets % 1 == 0 ? avgSets.toInt().toString() : avgSets.toStringAsFixed(1);
+        parts.add(
+            'You averaged $avgText sets per workout$periodLabel across ${strength.length} ${strength.length == 1 ? 'workout' : 'workouts'}.');
+      }
+      if (parts.isNotEmpty) {
+        return SteelChatReply(text: parts.join(' '));
+      }
+    }
+
+    if (view == 'favorite' && strength.isNotEmpty) {
+      final counts = <String, int>{};
+      for (final workout in strength) {
+        for (final ex in exercises(workout)) {
+          final name = ex.exerciseName;
+          if (name != null) counts[name] = (counts[name] ?? 0) + 1;
+        }
+      }
+      final ranked = counts.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      if (ranked.isNotEmpty) {
+        final top = ranked.take(4).map((e) => '${e.key} (${e.value}x)').toList();
+        return SteelChatReply(
+          headline: 'Most logged exercises$periodLabel:',
+          text: 'Your most logged exercises$periodLabel: ${top.join(', ')}.',
+        );
+      }
+    }
+
     if (view == 'heaviest' && strength.isNotEmpty) {
       ({DailyWorkout workout, LoggedExercise exercise, SetLog set})? best;
       for (final workout in strength) {
@@ -777,77 +880,59 @@ class SteelChatService {
       }
       if (best != null) {
         final set = best.set;
-        final label =
-            '${_date(best.workout.date)} · ${best.exercise.exerciseName}';
         return SteelChatReply(
-          headline: 'Heaviest set logged',
           text:
-              'Your heaviest logged ${best.exercise.exerciseName} set was ${formatWeightReps(set.weight, set.reps)} on ${_date(best.workout.date)}.',
-          sections: [
-            SteelReplySection(
-              title: best.exercise.exerciseName ?? 'Exercise',
-              badge: 'PR',
-              items: [
-                (label: 'Best set', value: formatWeightReps(set.weight, set.reps)),
-                (label: 'Date', value: _date(best.workout.date)),
-              ],
-            ),
-          ],
-          sources: [label],
+              'Your heaviest logged ${best.exercise.exerciseName} set$periodLabel was ${formatWeightReps(set.weight, set.reps)} on ${_date(best.workout.date)}.',
+          sources: ['${_date(best.workout.date)} · ${best.exercise.exerciseName}'],
         );
       }
     }
+
     if (view == 'count' || view == 'weekly') {
-      final scope = requestedDay != null
-          ? ' on ${_date(requestedDay)}'
-          : week != null || view == 'weekly'
-              ? (lastWeek ? ' last week' : ' this week')
-              : ' in your history';
+      final scope = period.label.isEmpty ? ' in your history' : ' ${period.label}';
       final summaries = <String>[];
-      final metrics = <({String label, String value})>[];
-      if (!runOnly) {
-        final singleSession = followUp ||
-            RegExp(r'\b(last time|last workout|latest|most recent)\b')
+      if (!runOnly && strength.isNotEmpty) {
+        final singleSession = isFollowUp &&
+            period.exactDay == null &&
+            !period.hasBounds &&
+            RegExp(r'\b(last time|last workout|latest|most recent|that|it)\b')
                 .hasMatch(words);
         final sessions = singleSession ? strength.take(1).toList() : strength;
         final sets =
             sessions.expand(exercises).expand((ex) => ex.sets).toList();
         final steps = sets.expand((set) => set.subSets).where((step) => step.reps > 0);
         final count = sets.length + steps.length;
-        final reps = sets.fold<int>(0, (total, set) => total + set.reps) + steps.fold<int>(0, (total, step) => total + step.reps);
+        final reps = sets.fold<int>(0, (total, set) => total + set.reps) +
+            steps.fold<int>(0, (total, step) => total + step.reps);
         final volume =
             '$count ${count == 1 ? 'set' : 'sets'} and $reps ${reps == 1 ? 'rep' : 'reps'}';
         summaries.add(singleSession && sessions.isNotEmpty
             ? 'On ${_date(sessions.first.date)}, you logged $volume$focus.'
             : 'You logged ${sessions.length} ${sessions.length == 1 ? 'workout' : 'workouts'}$focus$scope, with $volume.');
-        if (!singleSession) {
-          metrics.add((label: 'Workouts', value: '${sessions.length}'));
-        }
-        metrics.add((label: 'Sets', value: '$count'));
-        metrics.add((label: 'Reps', value: '$reps'));
       }
-      if (includeRuns) {
+      if (includeRuns && running.isNotEmpty) {
         final miles = running.fold<int>(0, (sum, run) => sum + run.miles);
         summaries.add(
             'You logged ${running.length} ${running.length == 1 ? 'run' : 'runs'} totaling $miles ${miles == 1 ? 'mile' : 'miles'}$scope.');
-        metrics.add((label: 'Runs', value: '${running.length}'));
-        metrics.add((label: 'Miles', value: '$miles mi'));
       }
-      final heading = requestedDay != null
-          ? _date(requestedDay)
-          : week != null || view == 'weekly'
-              ? (lastWeek ? 'Last week' : 'This week')
-              : 'Training summary';
+      return SteelChatReply(text: summaries.join('\n\n'));
+    }
+
+    if (view == 'when' && (strength.isNotEmpty || running.isNotEmpty)) {
+      final latestDate = [
+        ...strength.map((w) => w.date),
+        ...running.map((r) => r.date),
+      ]..sort((a, b) => b.compareTo(a));
+      final dateOnly = DateTime(latestDate.first.year, latestDate.first.month, latestDate.first.day);
+      final daysAgo = today.difference(dateOnly).inDays;
+      final agoText = daysAgo == 0
+          ? 'today'
+          : daysAgo == 1
+              ? 'yesterday'
+              : '$daysAgo days ago';
       return SteelChatReply(
-        headline: heading,
-        text: summaries.join(' '),
-        sections: [
-          SteelReplySection(
-            title: heading,
-            items: metrics,
-            compactGrid: true,
-          ),
-        ],
+        text: 'You last logged $activity$focus on ${_date(dateOnly)} ($agoText).',
+        sources: [_date(dateOnly)],
       );
     }
 
@@ -896,28 +981,189 @@ class SteelChatService {
     ]..sort((a, b) => b.date.compareTo(a.date));
     final limit = view == 'compare'
         ? 2
-        : view == 'list' || requestedDay != null
-            ? 4
+        : view == 'list' || period.exactDay != null
+            ? 6
             : 1;
     final shown = rows.skip(earlier ? 1 : 0).take(limit).toList();
     if (shown.isEmpty) {
       return SteelChatReply(
-          text:
-              'I found one logged $activity$focus. I don’t see an earlier one.');
+        text:
+            'I found one logged $activity$focus. I don’t see an earlier one.',
+      );
     }
     final intro = view == 'compare' && shown.length == 2
         ? 'Here are the two most recent entries$focus:'
         : shown.length == 1
             ? 'Here’s what you logged on ${_date(shown.single.date)}:'
             : 'Here are the matching entries$focus:';
+    final totalSections = shown.expand((row) => row.sections).toList();
+    final useCards = shown.length > 1 || totalSections.length > 1;
     return SteelChatReply(
-      headline: intro,
+      headline: useCards ? intro : null,
       text:
           '$intro\n${shown.map((row) => shown.length == 1 ? row.details : '${_date(row.date)}\n${row.details}').join('\n\n')}',
-      sections: [for (final row in shown) ...row.sections],
-      sources: shown.map((row) => row.label).toList(),
+      sections: useCards ? totalSections : const [],
+      sources: useCards ? shown.map((row) => row.label).toList() : const [],
     );
   }
+
+  static String? _detectIntent(
+    String words,
+    ({DateTime date, bool explicitYear})? dateDetails,
+  ) {
+    if (RegExp(r'\b(longest|farthest|furthest|most miles|max distance|biggest run|best run)\b')
+        .hasMatch(words)) {
+      return 'longest';
+    }
+    if (RegExp(r'\b(shortest|least miles|smallest run|lightest)\b').hasMatch(words)) {
+      return 'shortest';
+    }
+    if (RegExp(r'\b(heaviest|highest weight|personal record|pr|max weight|strongest)\b')
+        .hasMatch(words)) {
+      return RegExp(r'\b(run|runs|mile|miles)\b').hasMatch(words) ? 'longest' : 'heaviest';
+    }
+    if (RegExp(r'\b(average|avg)\b').hasMatch(words)) return 'average';
+    if (RegExp(r'\b(most logged|most frequent|most common|favorite|top exercise)\b')
+        .hasMatch(words)) {
+      return 'favorite';
+    }
+    if (RegExp(r'\b(compare|progress|improv\w*|better|vs)\b').hasMatch(words)) {
+      return 'compare';
+    }
+    if (RegExp(r'\b(how many|total|how much mileage|how far)\b').hasMatch(words)) {
+      return 'count';
+    }
+    if (RegExp(r'\b(summarize|recap|weekly)\b').hasMatch(words)) return 'weekly';
+    if (RegExp(r'\b(when did i|how long ago|how long since|days since)\b')
+        .hasMatch(words)) {
+      return 'when';
+    }
+    if (RegExp(r'\b(all my|list|show all)\b').hasMatch(words)) return 'list';
+    if (dateDetails != null) return 'latest';
+    if (RegExp(r'\b(last time|last workout|last run|latest|most recent|time before)\b')
+        .hasMatch(words)) {
+      return 'latest';
+    }
+    return null;
+  }
+
+  static _QueryPeriod? _parsePeriod(
+    String raw,
+    String words,
+    DateTime today,
+    ({DateTime date, bool explicitYear})? dateDetails,
+  ) {
+    if (RegExp(r'\b(all time|ever)\b').hasMatch(words)) {
+      return _QueryPeriod.none(label: 'overall');
+    }
+    if (dateDetails != null) {
+      return _QueryPeriod.exactDay(
+        dateDetails.date,
+        explicitYear: dateDetails.explicitYear,
+      );
+    }
+    final lastDays = RegExp(r'\b(?:last|past)\s+(\d{1,3})\s+days?\b').firstMatch(words);
+    if (lastDays != null) {
+      final days = int.tryParse(lastDays.group(1)!);
+      if (days != null && days > 0) {
+        return _QueryPeriod.range(
+          DateTime(today.year, today.month, today.day - days + 1),
+          DateTime(today.year, today.month, today.day + 1),
+          'in the last $days days',
+        );
+      }
+    }
+    final lastWeeks = RegExp(r'\b(?:last|past)\s+(\d{1,2})\s+weeks?\b').firstMatch(words);
+    if (lastWeeks != null) {
+      final weeks = int.tryParse(lastWeeks.group(1)!);
+      if (weeks != null && weeks > 0) {
+        return _QueryPeriod.range(
+          DateTime(today.year, today.month, today.day - (weeks * 7) + 1),
+          DateTime(today.year, today.month, today.day + 1),
+          'in the last $weeks weeks',
+        );
+      }
+    }
+    if (RegExp(r'\b(this|current) week\b').hasMatch(words)) {
+      final start = DateTime(today.year, today.month, today.day - today.weekday + 1);
+      return _QueryPeriod.range(start, DateTime(start.year, start.month, start.day + 7), 'this week');
+    }
+    if (RegExp(r'\b(last|previous) week\b').hasMatch(words)) {
+      final start = DateTime(today.year, today.month, today.day - today.weekday - 6);
+      return _QueryPeriod.range(start, DateTime(start.year, start.month, start.day + 7), 'last week');
+    }
+    if (RegExp(r'\b(this|current) month\b').hasMatch(words)) {
+      return _QueryPeriod.range(
+        DateTime(today.year, today.month, 1),
+        DateTime(today.year, today.month + 1, 1),
+        'this month',
+      );
+    }
+    if (RegExp(r'\b(last|previous) month\b').hasMatch(words)) {
+      return _QueryPeriod.range(
+        DateTime(today.year, today.month - 1, 1),
+        DateTime(today.year, today.month, 1),
+        'last month',
+      );
+    }
+    if (RegExp(r'\b(this|current) year\b').hasMatch(words)) {
+      return _QueryPeriod.range(
+        DateTime(today.year, 1, 1),
+        DateTime(today.year + 1, 1, 1),
+        'in ${today.year}',
+        year: today.year,
+      );
+    }
+    if (RegExp(r'\b(last|previous) year\b').hasMatch(words)) {
+      final lastYear = today.year - 1;
+      return _QueryPeriod.range(
+        DateTime(lastYear, 1, 1),
+        DateTime(lastYear + 1, 1, 1),
+        'in $lastYear',
+        year: lastYear,
+      );
+    }
+    final yearMatch = RegExp(r'\b(20\d{2})\b').firstMatch(raw);
+    if (yearMatch != null) {
+      final year = int.parse(yearMatch.group(1)!);
+      return _QueryPeriod.range(
+        DateTime(year, 1, 1),
+        DateTime(year + 1, 1, 1),
+        'in $year',
+        year: year,
+      );
+    }
+    final monthMatch = RegExp(
+      r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b',
+      caseSensitive: false,
+    ).firstMatch(raw);
+    if (monthMatch != null) {
+      const names = {
+        'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+        'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+      };
+      final key = monthMatch.group(1)!.toLowerCase().substring(0, 3);
+      final month = names[key];
+      if (month != null) {
+        final year = month <= today.month ? today.year : today.year - 1;
+        return _QueryPeriod.range(
+          DateTime(year, month, 1),
+          DateTime(year, month + 1, 1),
+          'in ${_monthLabel(month)} $year',
+          year: year,
+        );
+      }
+    }
+    return null;
+  }
+
+  static String _shortMonthDay(DateTime date) =>
+      '${_monthLabel(date.month)} ${date.day}';
+
+  static String _monthLabel(int month) => const [
+        '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ][month];
 
   static String _titleCaseMuscle(String raw) => raw
       .split('_')
@@ -1083,4 +1329,40 @@ class SteelChatService {
 
   static String _date(DateTime value) =>
       '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
+}
+
+class _QueryPeriod {
+  final DateTime? exactDay;
+  final bool explicitYear;
+  final DateTime? start;
+  final DateTime? end;
+  final String label;
+  final int? year;
+
+  const _QueryPeriod({
+    this.exactDay,
+    this.explicitYear = false,
+    this.start,
+    this.end,
+    this.label = '',
+    this.year,
+  });
+
+  bool get hasBounds => exactDay != null || start != null || end != null;
+
+  factory _QueryPeriod.none({String label = ''}) => _QueryPeriod(label: label);
+
+  factory _QueryPeriod.exactDay(DateTime day, {required bool explicitYear}) =>
+      _QueryPeriod(
+        exactDay: DateTime(day.year, day.month, day.day),
+        explicitYear: explicitYear,
+      );
+
+  factory _QueryPeriod.range(
+    DateTime start,
+    DateTime end,
+    String label, {
+    int? year,
+  }) =>
+      _QueryPeriod(start: start, end: end, label: label, year: year);
 }

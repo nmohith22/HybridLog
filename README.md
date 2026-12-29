@@ -19,7 +19,7 @@ Needle3 is bundled with the app and runs on-device on ARM Android devices. Worko
 
 ## Install
 
-Download the latest Android APK: **[Download HybridLog 1.0.25 for Android](https://github.com/nmohith22/HybridLog/releases/download/v1.0.25/HybridLog-1.0.25.apk)** | [All releases](https://github.com/nmohith22/HybridLog/releases).
+Download the latest Android APK: **[Download HybridLog 1.0.26 for Android](https://github.com/nmohith22/HybridLog/releases/download/v1.0.26/HybridLog-1.0.26.apk)** | [All releases](https://github.com/nmohith22/HybridLog/releases).
 
 ## Build
 

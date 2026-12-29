@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:isar/isar.dart';
-import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/fitness_schema.dart';
@@ -746,35 +745,164 @@ class NeedleWorkoutService {
         unicode: true,
       ).hasMatch(text);
 
-  static DateTime? requestedDateIn(String request) {
-    final phrase = RegExp(
-      r'\b(today|yesterday|\d{4}-\d{2}-\d{2}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) \d{1,2}(?:,? \d{4})?)\b',
+  static ({DateTime date, bool explicitYear})? requestedDateDetails(
+    String request, {
+    DateTime? now,
+  }) {
+    final reference = now ?? DateTime.now();
+    final today = DateTime(reference.year, reference.month, reference.day);
+
+    final relative = RegExp(
+      r'\b(today|yesterday|(\d{1,3})\s+days?\s+ago|(\d{1,2})\s+weeks?\s+ago)\b',
       caseSensitive: false,
-    ).firstMatch(request)?.group(0);
-    return phrase == null ? null : _requestedDate(phrase);
+    ).firstMatch(request);
+    if (relative != null) {
+      final token = relative.group(0)!.toLowerCase();
+      if (token == 'today') return (date: today, explicitYear: true);
+      if (token == 'yesterday') {
+        return (
+          date: DateTime(today.year, today.month, today.day - 1),
+          explicitYear: true,
+        );
+      }
+      if (relative.group(2) case final daysRaw?) {
+        final days = int.tryParse(daysRaw);
+        if (days != null) {
+          return (
+            date: DateTime(today.year, today.month, today.day - days),
+            explicitYear: true,
+          );
+        }
+      }
+      if (relative.group(3) case final weeksRaw?) {
+        final weeks = int.tryParse(weeksRaw);
+        if (weeks != null) {
+          return (
+            date: DateTime(today.year, today.month, today.day - (weeks * 7)),
+            explicitYear: true,
+          );
+        }
+      }
+    }
+
+    final iso = RegExp(r'\b(\d{4})-(\d{1,2})-(\d{1,2})\b').firstMatch(request);
+    if (iso != null) {
+      final parsed = _safeDate(
+        int.parse(iso.group(1)!),
+        int.parse(iso.group(2)!),
+        int.parse(iso.group(3)!),
+      );
+      if (parsed != null) return (date: parsed, explicitYear: true);
+    }
+
+    final numeric = RegExp(
+      r'\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b',
+    ).firstMatch(request);
+    if (numeric != null) {
+      final month = int.parse(numeric.group(1)!);
+      final day = int.parse(numeric.group(2)!);
+      final yearRaw = numeric.group(3);
+      if (yearRaw != null) {
+        final parsedYear = int.parse(yearRaw);
+        final fullYear = yearRaw.length == 2 ? 2000 + parsedYear : parsedYear;
+        final parsed = _safeDate(fullYear, month, day);
+        if (parsed != null) return (date: parsed, explicitYear: true);
+      } else {
+        final candidate = _latestOnOrBefore(month, day, today);
+        if (candidate != null) return (date: candidate, explicitYear: false);
+      }
+    }
+
+    final named = RegExp(
+      r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{2,4}))?\b',
+      caseSensitive: false,
+    ).firstMatch(request);
+    if (named != null) {
+      final month = _monthNumber(named.group(1)!);
+      final day = int.tryParse(named.group(2)!);
+      if (month != null && day != null) {
+        final yearRaw = named.group(3);
+        if (yearRaw != null) {
+          final parsedYear = int.parse(yearRaw);
+          final fullYear = yearRaw.length == 2 ? 2000 + parsedYear : parsedYear;
+          final parsed = _safeDate(fullYear, month, day);
+          if (parsed != null) return (date: parsed, explicitYear: true);
+        } else {
+          final candidate = _latestOnOrBefore(month, day, today);
+          if (candidate != null) return (date: candidate, explicitYear: false);
+        }
+      }
+    }
+
+    final weekdayMatch = RegExp(
+      r'\b(last|this|on)?\s*(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b',
+      caseSensitive: false,
+    ).firstMatch(request);
+    if (weekdayMatch != null) {
+      final targetWeekday = _weekdayNumber(weekdayMatch.group(2)!);
+      if (targetWeekday != null) {
+        var delta = (today.weekday - targetWeekday) % 7;
+        final qualifier = weekdayMatch.group(1)?.toLowerCase();
+        if (qualifier == 'last' && delta == 0) delta = 7;
+        return (
+          date: DateTime(today.year, today.month, today.day - delta),
+          explicitYear: true,
+        );
+      }
+    }
+
+    return null;
   }
 
-  static DateTime? _requestedDate(String phrase) {
-    final now = DateTime.now();
-    final value = phrase.trim().toLowerCase().replaceAll(',', '');
-    if (value == 'today' || value == 'yesterday') {
-      return DateTime(
-          now.year, now.month, now.day - (value == 'yesterday' ? 1 : 0));
+  static DateTime? requestedDateIn(String request) =>
+      requestedDateDetails(request)?.date;
+
+  static DateTime? _requestedDate(String phrase) =>
+      requestedDateDetails(phrase)?.date;
+
+  static DateTime? _safeDate(int year, int month, int day) {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    final date = DateTime(year, month, day);
+    if (date.year != year || date.month != month || date.day != day) {
+      return null;
     }
-    if (RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
-      final parsed = DateTime.tryParse(value);
-      return parsed != null && _dateLabel(parsed) == value ? parsed : null;
-    }
-    final capitalized =
-        value.isEmpty ? '' : value[0].toUpperCase() + value.substring(1);
-    final withYear = RegExp(r'\d{4}$').hasMatch(value)
-        ? capitalized
-        : '$capitalized ${now.year}';
-    for (final format in ['MMMM d yyyy', 'MMM d yyyy']) {
-      final date = DateFormat(format, 'en_US').tryParseStrict(withYear);
-      if (date != null) return date;
-    }
+    return date;
+  }
+
+  static DateTime? _latestOnOrBefore(int month, int day, DateTime today) {
+    final thisYear = _safeDate(today.year, month, day);
+    if (thisYear != null && !thisYear.isAfter(today)) return thisYear;
+    return _safeDate(today.year - 1, month, day);
+  }
+
+  static int? _monthNumber(String token) {
+    final lower = token.toLowerCase();
+    if (lower.startsWith('jan')) return 1;
+    if (lower.startsWith('feb')) return 2;
+    if (lower.startsWith('mar')) return 3;
+    if (lower.startsWith('apr')) return 4;
+    if (lower.startsWith('may')) return 5;
+    if (lower.startsWith('jun')) return 6;
+    if (lower.startsWith('jul')) return 7;
+    if (lower.startsWith('aug')) return 8;
+    if (lower.startsWith('sep')) return 9;
+    if (lower.startsWith('oct')) return 10;
+    if (lower.startsWith('nov')) return 11;
+    if (lower.startsWith('dec')) return 12;
     return null;
+  }
+
+  static int? _weekdayNumber(String token) {
+    return switch (token.toLowerCase()) {
+      'monday' => DateTime.monday,
+      'tuesday' => DateTime.tuesday,
+      'wednesday' => DateTime.wednesday,
+      'thursday' => DateTime.thursday,
+      'friday' => DateTime.friday,
+      'saturday' => DateTime.saturday,
+      'sunday' => DateTime.sunday,
+      _ => null,
+    };
   }
 
   static Future<void> applyApprovedDataAction(NeedleDataAction action) async {

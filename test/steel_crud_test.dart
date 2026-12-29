@@ -278,10 +278,7 @@ void main() {
         reply.text,
         allOf(contains('Barbell Bench Press'), contains('135 lbs x 8 reps'),
             isNot(contains('Cable Row')), isNot(contains('125 lbs'))));
-    expect(reply.sources, hasLength(1));
-    expect(reply.sections, hasLength(1));
-    expect(reply.sections.single.title, 'Barbell Bench Press');
-    expect(reply.sections.single.rows, contains('Set 1: 135 lbs x 8 reps'));
+    expect(reply.sources, isEmpty);
     expect(reply.action, isNull);
 
     abstainOnHistory = true;
@@ -316,6 +313,165 @@ void main() {
     } finally {
       abstainOnHistory = false;
       await db.writeTxn(() => db.dailyWorkouts.clear());
+    }
+  });
+
+  test('Steel handles longest run, ignores future dates, parses natural dates, and keeps follow-up context',
+      () async {
+    await db.writeTxn(() async {
+      await db.runningLogs.putAll([
+        RunningLog()
+          ..date = DateTime(2025, 6, 15)
+          ..miles = 10,
+        RunningLog()
+          ..date = DateTime(2026, 4, 12)
+          ..miles = 7,
+        RunningLog()
+          ..date = DateTime(2026, 10, 3)
+          ..miles = 3,
+        RunningLog()
+          ..date = DateTime(2027, 1, 1)
+          ..miles = 20,
+      ]);
+      await db.dailyWorkouts.putAll([
+        DailyWorkout()
+          ..date = DateTime(2025, 12, 24)
+          ..exercises = [
+            LoggedExercise()
+              ..exerciseName = 'Barbell Squat'
+              ..sets = [
+                SetLog()
+                  ..weight = 185
+                  ..reps = 5,
+              ],
+          ],
+        DailyWorkout()
+          ..date = DateTime(2026, 12, 24)
+          ..exercises = [
+            LoggedExercise()
+              ..exerciseName = 'Barbell Bench Press'
+              ..sets = [
+                SetLog()
+                  ..weight = 155
+                  ..reps = 8,
+              ],
+          ],
+        DailyWorkout()
+          ..date = DateTime(2026, 12, 23)
+          ..exercises = [
+            LoggedExercise()
+              ..exerciseName = 'Cable Row'
+              ..sets = [
+                SetLog()
+                  ..weight = 90
+                  ..reps = 10,
+              ],
+          ],
+        DailyWorkout()
+          ..date = DateTime(2026, 12, 29)
+          ..exercises = [
+            LoggedExercise()
+              ..exerciseName = 'Lateral Raise'
+              ..sets = [
+                SetLog()
+                  ..weight = 20
+                  ..reps = 12,
+              ],
+          ],
+      ]);
+    });
+
+    try {
+      final longestThisYear =
+          await SteelChatService.ask('What was the longest run I did this year?');
+      expect(
+        longestThisYear.text,
+        allOf(
+          contains('7 miles'),
+          contains('2026-04-12'),
+          isNot(contains('2027-01-01')),
+          isNot(contains('20 miles')),
+        ),
+      );
+
+      final followUp2025 = await SteelChatService.ask(
+        'What about 2025?',
+        sessionHistory: [
+          {'role': 'user', 'content': 'What was the longest run I did this year?'},
+          {'role': 'assistant', 'content': longestThisYear.text},
+        ],
+      );
+      expect(followUp2025.text, allOf(contains('10 miles'), contains('2025-06-15')));
+
+      final followUp2026 = await SteelChatService.ask(
+        'What about 2026?',
+        sessionHistory: [
+          {'role': 'user', 'content': 'What about 2025?'},
+          {'role': 'assistant', 'content': followUp2025.text},
+          {'role': 'user', 'content': 'What was the longest run I did this year?'},
+        ],
+      );
+      expect(
+        followUp2026.text,
+        allOf(contains('7 miles'), contains('2026-04-12'), isNot(contains('2027-01-01'))),
+      );
+
+      final shortest =
+          await SteelChatService.ask('What was my shortest run in 2026?');
+      expect(shortest.text, allOf(contains('3 miles'), contains('2026-10-03')));
+
+      final avg = await SteelChatService.ask('What was my average run this year?');
+      expect(avg.text, allOf(contains('5 miles'), contains('2 runs')));
+
+      final numericDate =
+          await SteelChatService.ask('What did I do on 12/24/26?');
+      expect(
+        numericDate.text,
+        allOf(
+          contains('Barbell Bench Press'),
+          contains('155 lbs x 8 reps'),
+          isNot(contains('Lateral Raise')),
+        ),
+      );
+
+      final ordinalDate =
+          await SteelChatService.ask('What did I do on dec 24th?');
+      expect(
+        ordinalDate.text,
+        allOf(
+          contains('Barbell Bench Press'),
+          isNot(contains('Barbell Squat')),
+          isNot(contains('Lateral Raise')),
+        ),
+      );
+
+      final dayBefore = await SteelChatService.ask(
+        'How about the day before?',
+        sessionHistory: [
+          {'role': 'user', 'content': 'What did I do on 12/24/26?'},
+          {'role': 'assistant', 'content': numericDate.text},
+        ],
+      );
+      expect(dayBefore.text, allOf(contains('Cable Row'), contains('90 lbs x 10 reps')));
+
+      final parsedNumeric = NeedleWorkoutService.requestedDateDetails(
+        '12/24/26',
+        now: DateTime(2026, 12, 29),
+      );
+      expect(parsedNumeric?.date, DateTime(2026, 12, 24));
+      expect(parsedNumeric?.explicitYear, isTrue);
+
+      final parsedOrdinal = NeedleWorkoutService.requestedDateDetails(
+        'dec 24th',
+        now: DateTime(2026, 12, 29),
+      );
+      expect(parsedOrdinal?.date, DateTime(2026, 12, 24));
+      expect(parsedOrdinal?.explicitYear, isFalse);
+    } finally {
+      await db.writeTxn(() async {
+        await db.runningLogs.clear();
+        await db.dailyWorkouts.clear();
+      });
     }
   });
 

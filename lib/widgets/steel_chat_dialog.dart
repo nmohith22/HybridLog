@@ -500,33 +500,13 @@ class _SteelChatDialogState extends State<SteelChatDialog> {
             _exerciseListCard(theme, colors, reply.selectedExercises),
           ],
           if (reply != null && reply.sources.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Divider(height: 1, color: colors.outlineVariant),
             const SizedBox(height: 8),
-            Text('Sources',
-                style: TextStyle(
-                    color: colors.onSurfaceVariant,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600)),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: reply.sources
-                  .take(4)
-                  .map((source) => Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: theme.card,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: colors.outlineVariant),
-                        ),
-                        child: Text(source,
-                            style: TextStyle(
-                                color: colors.onSurfaceVariant, fontSize: 11)),
-                      ))
-                  .toList(),
+            Text(
+              reply.sources.take(4).join('  ·  '),
+              style: TextStyle(
+                color: colors.onSurfaceVariant,
+                fontSize: 11,
+              ),
             ),
           ],
         ]),

@@ -111,3 +111,13 @@ Device: Android emulator `test_avd` (`emulator-5554`), `x86_64`, `320×640` @ `1
 - **P2:** Weekly recap repeated `"This week"` as both the bubble headline and card header; suppressed redundant card title when it matches the bubble headline without a badge.
 - **P2:** Metric tiles used uneven `Wrap` widths; switched to equal-width 2-column tiles via `LayoutBuilder`.
 - **Pass:** Zero `AndroidRuntime` or `flutter:E` errors; `39/39` Flutter tests passed, `0` analyzer issues, `8/8` Steel policy eval decisions matched.
+
+## Focused Update — HybridLog 1.0.26 (Natural Date Parsing, Future-Date Filtering & Conversational Steel)
+
+**Root causes fixed:**
+- `NeedleWorkoutService.requestedDateIn` only matched `YYYY-MM-DD`, `today`/`yesterday`, and plain `Month D`, failing on `12/24/26`, `12/24/2026`, `12/24`, `dec 24th`, relative days (`3 days ago`), and weekdays (`last friday`). Added `requestedDateDetails` returning `{date, explicitYear}`.
+- Queries without an explicit year (e.g. `dec 24th`) now match `(month, day)` across logged dates on or before today and pick the **most recent year** (`2026` over `2025`).
+- Default queries (`this year`, `latest`, `longest`, `shortest`, `average`, etc.) now exclude future-dated entries (e.g. `2027-01-01`) unless the user explicitly asks for a future year or upcoming/scheduled items.
+- Added full intent and period handling (`longest`/`shortest` run, `average`, `most logged`, `when did I last`, `last N days/weeks`, `this/last month`, `this/last year`, explicit year, month names, `all time`) plus multi-turn follow-up preservation (`what about 2025?`, `what about 2026?`, `how about the day before?`).
+- Softened Steel's tone and layout: single-value and single-exercise answers render as direct natural prose instead of nested cards; heavy bordered `Sources` chips replaced with a subtle inline footer; multi-exercise workouts and lists remain cleanly separated.
+- **Verified:** `40/40` Flutter unit/widget tests passed (covering every reported scenario), `0` analyzer issues, `8/8` Steel policy eval decisions matched.
